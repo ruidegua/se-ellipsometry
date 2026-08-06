@@ -220,13 +220,15 @@ class GeneratorTab:
                     return callback
                 thick_var.trace_add("write", make_thick_callback())
 
-            # DispersionModelCard(s) below
+            # DispersionModelCard(s) -- only for model source (csv/db/mixed
+            # have their own per-source widgets).
             card_frame = ttk.Frame(frame)
             card_frame.pack(side="top", fill="x", padx=2, pady=2)
             cards = []
-            for dm in layer.dispersion_models:
-                card = self._build_dispersion_card(card_frame, dm, idx, dm_idx=len(cards))
-                cards.append(card)
+            if layer.source == "model":
+                for dm in layer.dispersion_models:
+                    card = self._build_dispersion_card(card_frame, dm, idx, dm_idx=len(cards))
+                    cards.append(card)
 
             # Source-specific settings (csv path, db picker, mixed vf_B)
             source_frame = ttk.Frame(frame)
@@ -300,10 +302,12 @@ class GeneratorTab:
                 if not layer.dispersion_models:
                     layer.dispersion_models = [DispersionModel("Cauchy")]
             elif new_source == "csv":
-                # Empty csv_path until user picks a file.
+                # csv uses csv_path, not DispersionModel -> clear the list.
+                layer.dispersion_models = []
                 if not layer.csv_path:
                     layer.csv_path = ""
             elif new_source == "db":
+                layer.dispersion_models = []
                 if not layer.db_shelf:
                     layer.db_shelf = "main"
                 if not layer.db_book:
@@ -311,7 +315,9 @@ class GeneratorTab:
                 if not layer.db_page:
                     layer.db_page = ""
             elif new_source == "mixed":
-                # Auto-fill sub_a / sub_b with default Cauchy 1.5.
+                # mixed uses sub_a / sub_b (each a Layer with DispersionModel);
+                # the parent's dispersion_models list is unused.
+                layer.dispersion_models = []
                 from se_ellipsometry.core.ema import init_mixed
 
                 if layer.sub_a is None or layer.sub_b is None:

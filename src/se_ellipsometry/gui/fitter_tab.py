@@ -200,9 +200,10 @@ class FitterTab:
             cards = []
             card_frame = ttk.Frame(frame)
             card_frame.pack(side="top", fill="x", padx=2, pady=2)
-            for dm_idx, dm in enumerate(layer.dispersion_models):
-                card = self._build_dispersion_card(card_frame, dm, idx, dm_idx)
-                cards.append(card)
+            if layer.source == "model":
+                for dm_idx, dm in enumerate(layer.dispersion_models):
+                    card = self._build_dispersion_card(card_frame, dm, idx, dm_idx)
+                    cards.append(card)
 
             # Source-specific settings (csv path, db picker, mixed vf_B)
             source_frame = ttk.Frame(frame)

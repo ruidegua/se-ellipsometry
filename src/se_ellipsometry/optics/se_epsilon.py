@@ -101,10 +101,15 @@ def layer_epsilon(layer, wavelength_nm, ema='maxwell-garnett'):
             raise ValueError(f"layer {layer.name} csv source has no path")
         ri = RI(layer.csv_path)
     elif layer.source == 'db':
-        from refellips import RI
+        # Wrap with our DBRIAdapter so behavior matches Layer.build_ri().
         from refractiveindex import RefractiveIndexMaterial
-        mat = RefractiveIndexMaterial(shelf=layer.db_shelf, book=layer.db_book, page=layer.db_page)
-        ri = mat.get_ri if hasattr(mat, 'get_ri') else RI(layer.csv_path)
+
+        from se_ellipsometry.io.refractiveindex_db import DBRIAdapter
+
+        mat = RefractiveIndexMaterial(
+            shelf=layer.db_shelf, book=layer.db_book, page=layer.db_page,
+        )
+        ri = DBRIAdapter(mat, name=f"DB:{layer.db_shelf}/{layer.db_book}/{layer.db_page}")
     else:
         raise ValueError(f"Unknown source: {layer.source}")
     return model_epsilon(ri, wav)
