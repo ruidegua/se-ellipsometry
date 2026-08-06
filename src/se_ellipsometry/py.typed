@@ -1,0 +1,5 @@
+"""Marker file — signals this package ships type annotations.
+
+Without this file, downstream users' type checkers won't use our hints even
+if we annotate every signature. See PEP 561.
+"""

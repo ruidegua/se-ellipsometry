@@ -1,0 +1,96 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "se-ellipsometry"
+version = "0.1.0"
+description = "Generate, invert and fit spectroscopic ellipsometry (Ψ, Δ) data with a unified Python package and Tk GUI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "ruidegua", email = "ruidegua@openclaw.local" },
+]
+keywords = [
+    "ellipsometry",
+    "refractive-index",
+    "optical-constants",
+    "dispersion",
+    "lorentz",
+    "sellmeier",
+    "cauchy",
+    "thin-film",
+    "spectroscopic-ellipsometry",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+# Core runtime dependencies — kept minimal. Heavy / GUI deps are extras.
+dependencies = [
+    "numpy>=1.22",
+    "scipy>=1.10",
+    "matplotlib>=3.6",
+    "refnx>=0.1.32",
+    "refellips>=0.0.6",
+    "refractiveindex>=1.0.4",
+    "pandas>=1.5",
+]
+
+[project.optional-dependencies]
+gui = [
+    "tkinter",  # ships with CPython on Windows/macOS; Linux needs python3-tk
+]
+dev = [
+    "pytest>=7.3",
+    "pytest-cov>=4.1",
+    "ruff>=0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/ruidegua/se-ellipsometry"
+Repository = "https://github.com/ruidegua/se-ellipsometry"
+Issues = "https://github.com/ruidegua/se-ellipsometry/issues"
+
+[project.scripts]
+se-ellipsometry = "se_ellipsometry.cli.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+se_ellipsometry = ["py.typed"]
+
+# --- Tooling ---
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "gui: marks tests that require Tk root",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "E501",  # line too long — handled by formatter/black later
+    "RUF002",  # docstring ambiguous unicode — we use Greek letters on purpose
+    "RUF012",  # mutable class attributes — needed for refnx/Parameter internals
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
