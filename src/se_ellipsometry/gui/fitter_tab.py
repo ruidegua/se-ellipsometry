@@ -110,10 +110,11 @@ class FitterTab:
         ttk.Button(btns, text="- Remove", command=self._on_remove_layer).pack(side="left", padx=2)
 
         # Layer widgets container (scrollable so many oscillators fit)
-        # make_scrollable_frame returns (inner, canvas, scrollbar); the
-        # container is the canvas's master.
-        self.layer_panel, self._layer_canvas, _layer_scrollbar = make_scrollable_frame(left)
-        self.layer_panel_container = self._layer_canvas.master
+        # make_scrollable_frame now uses Text + window_create internally
+        # for reliable scrollregion tracking.
+        self.layer_panel, _layer_text, _layer_scrollbar = make_scrollable_frame(left)
+        # _layer_text.master is the wrapping ttk.Frame (the container)
+        self.layer_panel_container = _layer_text.master
         self.layer_panel_container.pack(side="top", fill="both", expand=True, padx=2, pady=2)
         # Re-pack the inner frame inside the canvas (required by scrollable pattern)
         self.layer_panel.pack(fill="x")
