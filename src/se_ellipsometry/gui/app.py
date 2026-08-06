@@ -1,12 +1,11 @@
+"""gui/app -- Tk root with a Notebook holding Generate + Fit tabs.
 
-"""gui/app �?Tk root with a Notebook holding Generate + Fit tabs.
+Phase 4: minimal viable GUI shell.
 
-Phase 0 stub.
-
-This is the single GUI entry point. The legacy two-file workflow
-(launch SE_DataGenerator or SE_GUIFit separately) gets replaced by one window
-with two tabs. Switching tabs preserves state per-tab (each tab has its own
-Structure, dataset, fit history).
+Launch via:
+    python -m se_ellipsometry          # preferred
+    se-ellipsometry                   # entry point from pyproject.toml
+    python -c "from se_ellipsometry.gui.app import App; import tkinter; r=tkinter.Tk(); App(r); r.mainloop()"
 """
 
 from __future__ import annotations
@@ -15,20 +14,20 @@ import tkinter as tk
 from tkinter import ttk
 
 
-# TODO[Phase 4]: instantiate GeneratorTab + FitterTab under a single Notebook.
-class App:  # pragma: no cover - stub
+class App:
     """Single-window GUI with Generate + Fit tabs."""
 
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("se-ellipsometry")
-        self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill="both", expand=True)
+        self.root.geometry("1400x900")
 
-        # Lazy-imported to avoid circular imports and to keep startup fast
-        # (a user wanting only the fitter doesn't pay generator init cost).
+        # Lazy import to avoid Tk init at package import time
         from .fitter_tab import FitterTab
         from .generator_tab import GeneratorTab
+
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(fill="both", expand=True)
 
         self.gen_tab = GeneratorTab(self.notebook)
         self.fit_tab = FitterTab(self.notebook)

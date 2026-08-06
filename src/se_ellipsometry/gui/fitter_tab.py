@@ -1,43 +1,414 @@
-"""gui/fitter_tab -- Tk tab for fitting Psi, Delta data + inversion + eps2 fit.
+"""gui/fitter_tab -- Tk tab for fitting Psi/Delta data.
 
-Phase 0 stub. Replaces SE_GUIFit_v0.9.8.py:570-3671 (EllipsFitterGUI) + ParamRow.
+Phase 4: implements the Fit tab using the new package API.
 
-What's in (kept):
-    - Load 4-col CSV (via io.csv_io)
-    - Multi-layer model widget (substrate + N middle + ambient)
-    - Multi-start fit button + progress
-    - Cache/Restore initial params
-    - Fit results table (Treeview)
-    - Multi-oscillator preview dialog
-    - 0 Tools panel: Invert Psi,Delta / Show eps2 / Fit eps2 (bare-sub) / Fit eps1 / Joint / Analytic
+This is a from-scratch rebuild (not a verbatim copy of the legacy
+SE_GUIFit). It uses the new `se_ellipsometry` package primitives
+(Layer, Structure, fit, fit_de, read_se_csv) directly.
 
-What's out (moved to package):
-    - DispersionModel class -> core.dispersion
-    - DBRIAdapter -> io.refractiveindex_db
-    - read_data_file -> io.csv_io
-    - All eps2/eps1/joint/analytic code -> optics.se_epsilon
-    - fit / fit_de / multi_start -> fitting.optimizer
-    - _predict_fast_bare_substrate -> fitting.batched_residuals
-    - update_results_table Treeview -> fitting.results.format_results_table (with Tk wrapper here)
-    - ParamRow -> gui.shared_widgets.ParamRow
+Widget layout (left to right):
+    [Layer stack panel]    [Plot + results]
+    - load CSV
+    - multi-layer model
+    - fit button
+    - 3-plot panel: data vs fit (Psi, Delta), residuals
+    - results table (per-parameter value + 1-sigma)
 """
 
 from __future__ import annotations
 
-import tkinter as tk  # noqa: F401  -- used in Phase 4
-from tkinter import ttk
+import contextlib
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+import numpy as np
+from matplotlib.figure import Figure
+
+from se_ellipsometry.core.layer import DispersionModel, Layer, layer_air, layer_substrate
+from se_ellipsometry.core.structure import Structure
+from se_ellipsometry.fitting import FitResult, fit, fit_de
+from se_ellipsometry.gui.shared_widgets import (
+    DispersionModelCard,
+    SourcePicker,
+    embed_matplotlib,
+    pick_csv_file,
+)
+from se_ellipsometry.gui.stack_diagram import draw_stack_diagram
+from se_ellipsometry.io.csv_io import read_se_csv
+from se_ellipsometry.optics.se_forward import forward_psi_delta
 
 
-# TODO[Phase 4]: extract SE_GUIFit_v0.9.8.py:570-3671 as a ttk.Frame subclass.
-class FitterTab:  # pragma: no cover - stub
-    """Tab 2: load Psi, Delta data + fit a model + inversion tools."""
+class FitterTab:
+    """Tab 2: load Psi/Delta data, build a model, fit, view results."""
 
-    def __init__(self, parent):
+    def __init__(self, parent: tk.Misc):
         self.frame = ttk.Frame(parent)
-        # self._build_widgets()  # TODO
-        raise NotImplementedError(
-            "Phase 4: extract from SE_GUIFit_v0.9.8.py:570-3671"
+
+        # Default 3-layer structure: substrate (Cauchy) + middle (Lorentz) + air
+        sub = layer_substrate(source="model")
+        sub.dispersion_models = [DispersionModel("Cauchy")]
+        middle = Layer(name="film", source="model")
+        middle.dispersion_models = [DispersionModel("Lorentz")]
+        air = layer_air()
+        self.layers: list[Layer] = [sub, middle, air]
+        self._layer_widgets: list[dict] = []
+
+        # Data
+        self.wl: np.ndarray | None = None
+        self.psi_meas: np.ndarray | None = None
+        self.delta_meas: np.ndarray | None = None
+        self.aoi: float = 70.0
+        self.last_aoi_arr: np.ndarray | None = None
+        self.last_struct: Structure | None = None
+        self.last_result: FitResult | None = None
+
+        self._build_widgets()
+
+    def _build_widgets(self) -> None:
+        # Top: load + fit + status
+        top = ttk.Frame(self.frame)
+        top.pack(side="top", fill="x", padx=4, pady=4)
+
+        ttk.Button(top, text="Load CSV", command=self._on_load_csv).grid(row=0, column=0, padx=2)
+        ttk.Button(top, text="Fit", command=self._on_fit).grid(row=0, column=1, padx=2)
+        ttk.Button(top, text="Fit (DE)", command=self._on_fit_de).grid(row=0, column=2, padx=2)
+        self.status_var = tk.StringVar(value="No data")
+        ttk.Label(top, textvariable=self.status_var, foreground="blue").grid(
+            row=0, column=3, padx=8, sticky="w"
         )
+
+        # Body: layer panel (left) + plot area (right)
+        body = ttk.Frame(self.frame)
+        body.pack(side="top", fill="both", expand=True, padx=4, pady=4)
+
+        # Layer panel (left)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y", padx=4)
+
+        self.diagram_canvas = tk.Canvas(
+            left, width=220, height=220, bg="white",
+            highlightthickness=1, highlightbackground="gray",
+        )
+        self.diagram_canvas.pack(side="top", padx=2, pady=2)
+
+        btns = ttk.Frame(left)
+        btns.pack(side="top", fill="x", padx=2, pady=2)
+        ttk.Button(btns, text="+ Middle layer", command=self._on_add_layer).pack(side="left", padx=2)
+        ttk.Button(btns, text="- Remove", command=self._on_remove_layer).pack(side="left", padx=2)
+
+        self.layer_panel = ttk.Frame(left)
+        self.layer_panel.pack(side="top", fill="both", expand=True, padx=2, pady=2)
+
+        # Plot/results area (right)
+        right = ttk.Frame(body)
+        right.pack(side="left", fill="both", expand=True, padx=4)
+
+        # Plot tabs (Psi/Delta, residuals)
+        self.plot_tabs = ttk.Notebook(right)
+        self.plot_tabs.pack(fill="both", expand=True)
+        self._init_plot_tabs()
+
+        # Results table at the bottom
+        self.results_tree = ttk.Treeview(
+            right, columns=("name", "value", "err", "fixed"), show="headings", height=6,
+        )
+        self.results_tree.heading("name", text="Parameter")
+        self.results_tree.heading("value", text="Value")
+        self.results_tree.heading("err", text="1-sigma")
+        self.results_tree.heading("fixed", text="Fixed")
+        self.results_tree.column("name", width=200)
+        self.results_tree.column("value", width=120)
+        self.results_tree.column("err", width=120)
+        self.results_tree.column("fixed", width=80)
+        self.results_tree.pack(side="bottom", fill="x", padx=2, pady=2)
+
+        self._render_layer_widgets()
+        self._refresh_diagram()
+
+    def _init_plot_tabs(self) -> None:
+        self.plot_pd_frame = ttk.Frame(self.plot_tabs)
+        self.plot_tabs.add(self.plot_pd_frame, text="Psi, Delta")
+        self.fig_pd = Figure(figsize=(6, 5), dpi=100)
+        self.ax_psi = self.fig_pd.add_subplot(211)
+        self.ax_delta = self.fig_pd.add_subplot(212, sharex=self.ax_psi)
+        self.canvas_pd, _ = embed_matplotlib(self.plot_pd_frame, self.fig_pd)
+
+        # Residuals tab
+        self.plot_res_frame = ttk.Frame(self.plot_tabs)
+        self.plot_tabs.add(self.plot_res_frame, text="Residuals")
+        self.fig_res = Figure(figsize=(6, 5), dpi=100)
+        self.ax_rpsi = self.fig_res.add_subplot(211)
+        self.ax_rdelta = self.fig_res.add_subplot(212, sharex=self.ax_rpsi)
+        self.canvas_res, _ = embed_matplotlib(self.plot_res_frame, self.fig_res)
+
+    # ----- layer widgets (same as GeneratorTab; could share, leaving as MVP) -----
+    def _render_layer_widgets(self) -> None:
+        for child in list(self.layer_panel.winfo_children()):
+            child.destroy()
+        self._layer_widgets.clear()
+
+        for idx, layer in enumerate(self.layers):
+            frame = ttk.LabelFrame(self.layer_panel, text=f"[{idx}] {layer.name}")
+            frame.pack(side="top", fill="x", padx=2, pady=2)
+
+            row = ttk.Frame(frame)
+            row.pack(side="top", fill="x", padx=2, pady=2)
+
+            picker = SourcePicker(row, on_change=lambda s, _idx=idx: self._on_source_change(_idx, s))
+            picker.pack(side="left", padx=2)
+            picker.var.set(layer.source)
+
+            ttk.Label(row, text="  t/A:").pack(side="left", padx=2)
+            if layer.thickness_param is not None:
+                thick_var = tk.StringVar(value=f"{layer.thickness:.0f}")
+                ttk.Entry(row, textvariable=thick_var, width=8).pack(side="left", padx=2)
+
+                def make_thick_callback(_idx=idx, _var=thick_var):
+                    def callback(*_):
+                        try:
+                            new_t = float(_var.get())
+                            if self.layers[_idx].thickness_param is not None:
+                                self.layers[_idx].thickness_param.value = new_t
+                                self.layers[_idx].thickness = new_t
+                                self._refresh_diagram()
+                        except ValueError:
+                            pass
+                    return callback
+                thick_var.trace_add("write", make_thick_callback())
+            else:
+                ttk.Label(row, text="(fixed)").pack(side="left", padx=2)
+
+            cards = []
+            card_frame = ttk.Frame(frame)
+            card_frame.pack(side="top", fill="x", padx=2, pady=2)
+            for dm_idx, dm in enumerate(layer.dispersion_models):
+                card = self._build_dispersion_card(card_frame, dm, idx, dm_idx)
+                cards.append(card)
+
+            if layer.source == "model":
+                ttk.Button(
+                    card_frame, text="+ Dispersion",
+                    command=lambda _idx=idx: self._on_add_dispersion(_idx),
+                ).pack(side="left", padx=2)
+
+            self._layer_widgets.append({
+                "frame": frame, "picker": picker, "cards": cards, "card_frame": card_frame,
+            })
+
+    def _build_dispersion_card(self, parent, dm: DispersionModel, layer_idx: int, dm_idx: int) -> DispersionModelCard:
+        def on_kind_change(new_kind: str):
+            dm.kind = new_kind
+            from se_ellipsometry.core.dispersion import DISPERSION_PRESETS
+            preset = DISPERSION_PRESETS[new_kind]
+            dm.param_dict.clear()
+            from refnx.analysis import Parameter
+            for pname, (val, bounds) in preset.items():
+                dm.param_dict[pname] = Parameter(
+                    value=val, vary=True, bounds=bounds, name=f"{new_kind}_{pname}",
+                )
+            self._render_layer_widgets()
+
+        def on_remove():
+            self.layers[layer_idx].dispersion_models.pop(dm_idx)
+            self._render_layer_widgets()
+
+        def on_param_change(_value: float):
+            self._refresh_diagram()
+
+        card = DispersionModelCard(
+            parent, kind=dm.kind, on_kind_change=on_kind_change,
+            on_remove=on_remove, on_param_change=on_param_change,
+        )
+        card.pack(side="top", fill="x", padx=2, pady=2)
+        return card
+
+    def _on_source_change(self, layer_idx: int, new_source: str) -> None:
+        if 0 <= layer_idx < len(self.layers):
+            layer = self.layers[layer_idx]
+            if layer.source == new_source:
+                return
+            layer.source = new_source
+            if new_source == "model" and not layer.dispersion_models:
+                layer.dispersion_models = [DispersionModel("Cauchy")]
+            self._render_layer_widgets()
+
+    def _on_add_dispersion(self, layer_idx: int) -> None:
+        if 0 <= layer_idx < len(self.layers):
+            self.layers[layer_idx].dispersion_models.append(DispersionModel("Lorentz"))
+            self._render_layer_widgets()
+
+    def _on_add_layer(self) -> None:
+        new = Layer(name=f"layer{len(self.layers)}", source="model")
+        new.dispersion_models = [DispersionModel("Cauchy")]
+        self.layers.insert(len(self.layers) - 1, new)
+        self._render_layer_widgets()
+        self._refresh_diagram()
+
+    def _on_remove_layer(self) -> None:
+        if len(self.layers) > 2:
+            self.layers.pop(len(self.layers) - 2)
+            self._render_layer_widgets()
+            self._refresh_diagram()
+
+    def _refresh_diagram(self) -> None:
+        with contextlib.suppress(Exception):
+            draw_stack_diagram(self.diagram_canvas, self.layers)
+
+    # ----- data -----
+    def _on_load_csv(self) -> None:
+        path = pick_csv_file(self.frame)
+        if not path:
+            return
+        try:
+            df = read_se_csv(path)
+        except Exception as e:
+            messagebox.showerror("Load failed", str(e))
+            return
+        self.wl = df["wavelength_nm"].to_numpy()
+        self.psi_meas = df["psi_deg"].to_numpy()
+        self.delta_meas = df["delta_deg"].to_numpy()
+        # AOI: take from first row, or default 70
+        if "aoi_deg" in df.columns:
+            self.aoi = float(df["aoi_deg"].iloc[0])
+        self.last_aoi_arr = np.full_like(self.wl, self.aoi)
+        self.status_var.set(
+            f"Loaded {len(self.wl)} points from {path.split('/')[-1]}"
+        )
+        self._plot_measured()
+
+    def _plot_measured(self) -> None:
+        if self.wl is None:
+            return
+        self.ax_psi.clear()
+        self.ax_delta.clear()
+        self.ax_psi.plot(self.wl, self.psi_meas, "k.", label="meas")
+        self.ax_psi.set_ylabel("Psi (deg)")
+        self.ax_psi.legend(fontsize=8)
+        self.ax_psi.grid(True)
+        self.ax_delta.plot(self.wl, self.delta_meas, "k.", label="meas")
+        self.ax_delta.set_ylabel("Delta (deg)")
+        self.ax_delta.set_xlabel("wavelength (nm)")
+        self.ax_delta.legend(fontsize=8)
+        self.ax_delta.grid(True)
+        self.fig_pd.tight_layout()
+        self.canvas_pd.draw()
+
+    def _build_structure(self) -> Structure:
+        return Structure(self.layers)
+
+    # ----- fit -----
+    def _on_fit(self) -> None:
+        if self.wl is None:
+            messagebox.showwarning("No data", "Load CSV first")
+            return
+        try:
+            structure = self._build_structure()
+        except ValueError as e:
+            messagebox.showerror("Error", str(e))
+            return
+        self.status_var.set("Fitting...")
+        self.frame.update()
+        try:
+            result = fit(structure, self.wl, self.psi_meas, self.delta_meas, aoi=self.aoi)
+        except Exception as e:
+            messagebox.showerror("Fit failed", str(e))
+            self.status_var.set("Fit failed")
+            return
+        self.last_result = result
+        self.last_struct = structure
+        self.status_var.set(
+            f"Fit: RMSE Psi={result.rmse_psi:.3e}, Delta={result.rmse_delta:.3e}, "
+            f"chi2_red={result.chi2_red:.3e}, {result.verdict}"
+        )
+        self._plot_fit()
+        self._populate_results_table()
+
+    def _on_fit_de(self) -> None:
+        if self.wl is None:
+            messagebox.showwarning("No data", "Load CSV first")
+            return
+        try:
+            structure = self._build_structure()
+        except ValueError as e:
+            messagebox.showerror("Error", str(e))
+            return
+        self.status_var.set("DE fitting...")
+        self.frame.update()
+        try:
+            result = fit_de(structure, self.wl, self.psi_meas, self.delta_meas, aoi=self.aoi,
+                           maxiter=50, popsize=10)
+        except Exception as e:
+            messagebox.showerror("Fit failed", str(e))
+            self.status_var.set("Fit failed")
+            return
+        self.last_result = result
+        self.last_struct = structure
+        self.status_var.set(
+            f"DE Fit: RMSE Psi={result.rmse_psi:.3e}, Delta={result.rmse_delta:.3e}, "
+            f"chi2_red={result.chi2_red:.3e}, {result.verdict}"
+        )
+        self._plot_fit()
+        self._populate_results_table()
+
+    def _plot_fit(self) -> None:
+        if self.last_struct is None or self.last_result is None:
+            return
+        try:
+            psi_pred, delta_pred = forward_psi_delta(
+                self.last_struct, self.wl, self.aoi,
+            )
+        except Exception as e:
+            messagebox.showerror("Predict failed", str(e))
+            return
+
+        # Psi/Delta: data + fit
+        self.ax_psi.clear()
+        self.ax_delta.clear()
+        self.ax_psi.plot(self.wl, self.psi_meas, "k.", label="meas", markersize=3)
+        self.ax_psi.plot(self.wl, psi_pred, "b-", label="fit")
+        self.ax_psi.set_ylabel("Psi (deg)")
+        self.ax_psi.legend(fontsize=8)
+        self.ax_psi.grid(True)
+        self.ax_delta.plot(self.wl, self.delta_meas, "k.", label="meas", markersize=3)
+        self.ax_delta.plot(self.wl, delta_pred, "r-", label="fit")
+        self.ax_delta.set_ylabel("Delta (deg)")
+        self.ax_delta.set_xlabel("wavelength (nm)")
+        self.ax_delta.legend(fontsize=8)
+        self.ax_delta.grid(True)
+        self.fig_pd.tight_layout()
+        self.canvas_pd.draw()
+
+        # Residuals
+        self.ax_rpsi.clear()
+        self.ax_rdelta.clear()
+        r_psi = psi_pred - self.psi_meas
+        r_delta = (delta_pred - self.delta_meas + 180.0) % 360.0 - 180.0
+        self.ax_rpsi.plot(self.wl, r_psi, "b-")
+        self.ax_rpsi.axhline(0, color="k", lw=0.5)
+        self.ax_rpsi.set_ylabel("delta Psi (deg)")
+        self.ax_rpsi.grid(True)
+        self.ax_rdelta.plot(self.wl, r_delta, "r-")
+        self.ax_rdelta.axhline(0, color="k", lw=0.5)
+        self.ax_rdelta.set_ylabel("delta Delta (deg)")
+        self.ax_rdelta.set_xlabel("wavelength (nm)")
+        self.ax_rdelta.grid(True)
+        self.fig_res.tight_layout()
+        self.canvas_res.draw()
+
+    def _populate_results_table(self) -> None:
+        if self.last_result is None:
+            return
+        # Clear
+        for item in self.results_tree.get_children():
+            self.results_tree.delete(item)
+        # Populate
+        for i, p in enumerate(self.last_result.param_info):
+            err = self.last_result.param_err[i] if i < len(self.last_result.param_err) else None
+            err_s = f"{err:.3e}" if (err is not None and not np.isnan(err)) else "(fixed)"
+            self.results_tree.insert(
+                "", "end",
+                values=(p["name"], f"{p['value']:.6g}", err_s, "no" if err is not None else "yes"),
+            )
 
 
 __all__ = ["FitterTab"]

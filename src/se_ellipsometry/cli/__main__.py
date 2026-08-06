@@ -1,12 +1,11 @@
+"""cli/__main__ -- `python -m se_ellipsometry` entry point.
 
-"""cli/__main__ �?`python -m se_ellipsometry` entry point.
-
-Phase 0 stub.
+Phase 4: launch the GUI by default.
 
 Usage:
-    python -m se_ellipsometry            # GUI
-    python -m se_ellipsometry gen ...    # CLI generate (Phase 6)
-    python -m se_ellipsometry fit ...    # CLI fit (Phase 6)
+    python -m se_ellipsometry          # GUI default
+    python -m se_ellipsometry gen      # (Phase 6) CLI generate
+    python -m se_ellipsometry fit      # (Phase 6) CLI fit
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ import sys
 
 
 def main() -> int:
-    """Dispatch argv[1] to a subcommand. Empty �?GUI."""
     if len(sys.argv) < 2 or sys.argv[1] in ("gui", "--gui"):
         return _launch_gui()
     if sys.argv[1] == "gen":

@@ -1,6 +1,7 @@
+"""gui -- Tk notebook with Generate + Fit tabs."""
 
-"""gui �?Tk notebook with Generate + Fit tabs + shared widgets.
+from se_ellipsometry.gui.app import App
+from se_ellipsometry.gui.fitter_tab import FitterTab
+from se_ellipsometry.gui.generator_tab import GeneratorTab
 
-Phase 0 stubs only. The actual Tk code stays untouched in the legacy scripts
-until Phase 4, when we extract into generator_tab.py / fitter_tab.py.
-"""
+__all__ = ["App", "FitterTab", "GeneratorTab"]

@@ -1,42 +1,451 @@
-"""gui/generator_tab -- Tk tab for synthesizing Psi, Delta spectra.
+"""gui/generator_tab -- Tk tab for synthesizing Psi/Delta spectra.
 
-Phase 0 stub. Replaces SE_DataGenerator_v0.9.py:445-1770.
+Phase 4: implements the Generate tab using the new package API.
 
-What's in (kept):
-    - Multi-layer widget stack (substrate + N middle + ambient)
-    - Per-layer source picker (csv/model/db/mixed)
-    - Per-layer DispersionModel cards
-    - Global wl <-> E sync (now in core.structure)
-    - Generate button + 3-tab Notebook (Psi,Delta / n,k / eps)
-    - Export CSV / DAT / figure / diagram
-    - DB range warnings
+This is a from-scratch rebuild (not a verbatim copy of the legacy
+SE_DataGenerator). It uses the new `se_ellipsometry` package primitives
+(Layer, Structure, generate, write_se_csv) directly.
 
-What's out (moved to package):
-    - Layer widget state -> generator_tab owns it; core.Layer is pure data
-    - DispersionModel class -> core.dispersion
-    - DBRIAdapter -> io.refractiveindex_db
-    - Drude / CombinedDispersion -> core.dispersion
-    - Global wl<->E sync -> core.structure
-    - DB range warnings -> optics.db_warnings
+Widget layout (left to right):
+    [Layer stack panel]    [Plot tabs (Psi,Delta / n,k / eps)]
+    - add/remove layer
+    - per-layer source picker
+    - per-layer dispersion model card
+    - generate button
+    - export CSV / diagram buttons
+    - layer diagram (canvas)
+
+What's NOT in MVP (post-1.0):
+    - Multi-AOI in a single plot (we use one AOI at a time)
+    - Per-layer Row hover to show epsilon
+    - The "long" layer list (only one substrate + one ambient + N middle)
 """
 
 from __future__ import annotations
 
-import tkinter as tk  # noqa: F401  -- used in Phase 4
-from tkinter import ttk
+import contextlib
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+import numpy as np
+from matplotlib.figure import Figure
+
+from se_ellipsometry.core.dispersion import DISPERSION_PRESETS
+from se_ellipsometry.core.layer import DispersionModel, Layer, layer_air, layer_substrate
+from se_ellipsometry.core.structure import Range, Structure
+from se_ellipsometry.gui.shared_widgets import (
+    DispersionModelCard,
+    SourcePicker,
+    embed_matplotlib,
+    pick_save_path,
+)
+from se_ellipsometry.gui.stack_diagram import draw_stack_diagram, render_diagram_matplotlib
+from se_ellipsometry.io.csv_io import write_se_csv
+from se_ellipsometry.optics.db_warnings import check_db_ranges
+from se_ellipsometry.optics.se_epsilon import layer_epsilon
+from se_ellipsometry.optics.se_forward import generate
 
 
-# TODO[Phase 4]: extract SE_DataGenerator_v0.9.py:445-1770 as a ttk.Frame subclass.
-class GeneratorTab:  # pragma: no cover - stub
-    """Tab 1: synthesize Psi, Delta spectra from a multi-layer model."""
+class GeneratorTab:
+    """Tab 1: build a multi-layer structure, generate Psi/Delta, plot."""
 
-    def __init__(self, parent):
+    def __init__(self, parent: tk.Misc):
         self.frame = ttk.Frame(parent)
-        # self._build_widgets()  # TODO
-        # self._wire_traces()
-        raise NotImplementedError(
-            "Phase 4: extract from SE_DataGenerator_v0.9.py:445-1770"
+
+        # Build default 3-layer structure: substrate (Cauchy) + middle (Cauchy) + air
+        sub = layer_substrate(source="model")
+        sub.dispersion_models = [DispersionModel("Cauchy")]
+        middle = Layer(name="film", source="model")
+        middle.dispersion_models = [DispersionModel("Cauchy")]
+        air = layer_air()
+        self.layers: list[Layer] = [sub, middle, air]
+        # Save the Layer objects indexed by widget for trace binding
+        self._layer_widgets: list[dict] = []
+
+        # Wavelength range
+        self.range = Range()
+        self.last_wl: np.ndarray | None = None
+        self.last_psi: np.ndarray | None = None
+        self.last_delta: np.ndarray | None = None
+        self.last_aoi: float = 70.0
+
+        self._build_widgets()
+
+    # ----- widget build -----
+    def _build_widgets(self) -> None:
+        # Top: range + AOI + buttons
+        top = ttk.Frame(self.frame)
+        top.pack(side="top", fill="x", padx=4, pady=4)
+
+        ttk.Label(top, text="wl/nm").grid(row=0, column=0, padx=2)
+        self.wl_min_var = tk.StringVar(value=str(self.range.wl_min_nm))
+        self.wl_max_var = tk.StringVar(value=str(self.range.wl_max_nm))
+        ttk.Entry(top, textvariable=self.wl_min_var, width=8).grid(row=0, column=1, padx=2)
+        ttk.Entry(top, textvariable=self.wl_max_var, width=8).grid(row=0, column=2, padx=2)
+        ttk.Label(top, text="  AOI/deg").grid(row=0, column=3, padx=2)
+        self.aoi_var = tk.StringVar(value="70")
+        ttk.Entry(top, textvariable=self.aoi_var, width=6).grid(row=0, column=4, padx=2)
+
+        ttk.Button(top, text="Generate", command=self._on_generate).grid(
+            row=0, column=5, padx=8
         )
+        ttk.Button(top, text="Export CSV", command=self._on_export_csv).grid(
+            row=0, column=6, padx=2
+        )
+        ttk.Button(top, text="Export diagram", command=self._on_export_diagram).grid(
+            row=0, column=7, padx=2
+        )
+
+        # Middle: layer list (left) + plot (right)
+        middle = ttk.Frame(self.frame)
+        middle.pack(side="top", fill="both", expand=True, padx=4, pady=4)
+
+        # Layer stack panel (left)
+        left = ttk.Frame(middle)
+        left.pack(side="left", fill="y", padx=4)
+
+        # Diagram canvas
+        self.diagram_canvas = tk.Canvas(
+            left,
+            width=220,
+            height=220,
+            bg="white",
+            highlightthickness=1,
+            highlightbackground="gray",
+        )
+        self.diagram_canvas.pack(side="top", padx=2, pady=2)
+
+        # Add/remove layer buttons
+        btns = ttk.Frame(left)
+        btns.pack(side="top", fill="x", padx=2, pady=2)
+        ttk.Button(btns, text="+ Middle layer", command=self._on_add_layer).pack(
+            side="left", padx=2
+        )
+        ttk.Button(btns, text="- Remove", command=self._on_remove_layer).pack(
+            side="left", padx=2
+        )
+
+        # Layer widgets container (uses scrollable frame)
+        self.layer_panel = ttk.Frame(left)
+        self.layer_panel.pack(side="top", fill="both", expand=True, padx=2, pady=2)
+
+        # Plot area (right)
+        right = ttk.Frame(middle)
+        right.pack(side="left", fill="both", expand=True, padx=4)
+        self.plot_tabs = ttk.Notebook(right)
+        self.plot_tabs.pack(fill="both", expand=True)
+        self._init_plot_tabs()
+
+        self._render_layer_widgets()
+        self._refresh_diagram()
+
+    def _init_plot_tabs(self) -> None:
+        # Plot 1: Psi, Delta
+        self.plot_pd_frame = ttk.Frame(self.plot_tabs)
+        self.plot_tabs.add(self.plot_pd_frame, text="Psi, Delta")
+        self.fig_pd = Figure(figsize=(6, 5), dpi=100)
+        self.ax_psi = self.fig_pd.add_subplot(211)
+        self.ax_delta = self.fig_pd.add_subplot(212, sharex=self.ax_psi)
+        self.canvas_pd, _ = embed_matplotlib(self.plot_pd_frame, self.fig_pd)
+
+        # Plot 2: n, k
+        self.plot_nk_frame = ttk.Frame(self.plot_tabs)
+        self.plot_tabs.add(self.plot_nk_frame, text="n, k")
+        self.fig_nk = Figure(figsize=(6, 5), dpi=100)
+        self.ax_n = self.fig_nk.add_subplot(211)
+        self.ax_k = self.fig_nk.add_subplot(212, sharex=self.ax_n)
+        self.canvas_nk, _ = embed_matplotlib(self.plot_nk_frame, self.fig_nk)
+
+        # Plot 3: eps
+        self.plot_eps_frame = ttk.Frame(self.plot_tabs)
+        self.plot_tabs.add(self.plot_eps_frame, text="epsilon")
+        self.fig_eps = Figure(figsize=(6, 5), dpi=100)
+        self.ax_eps1 = self.fig_eps.add_subplot(211)
+        self.ax_eps2 = self.fig_eps.add_subplot(212, sharex=self.ax_eps1)
+        self.canvas_eps, _ = embed_matplotlib(self.plot_eps_frame, self.fig_eps)
+
+    # ----- per-layer widgets -----
+    def _render_layer_widgets(self) -> None:
+        # Clear existing
+        for child in list(self.layer_panel.winfo_children()):
+            child.destroy()
+        self._layer_widgets.clear()
+
+        for idx, layer in enumerate(self.layers):
+            frame = ttk.LabelFrame(self.layer_panel, text=f"[{idx}] {layer.name}")
+            frame.pack(side="top", fill="x", padx=2, pady=2)
+
+            # Top row: source picker + thickness + name
+            row = ttk.Frame(frame)
+            row.pack(side="top", fill="x", padx=2, pady=2)
+
+            picker = SourcePicker(row, on_change=lambda s, _idx=idx: self._on_source_change(_idx, s))
+            picker.pack(side="left", padx=2)
+            picker.var.set(layer.source)
+
+            ttk.Label(row, text="  name:").pack(side="left", padx=2)
+            name_var = tk.StringVar(value=layer.name)
+            ttk.Entry(row, textvariable=name_var, width=10).pack(side="left", padx=2)
+            name_var.trace_add("write", lambda *_, _idx=idx, _v=name_var: self._on_name_change(_idx, _v.get()))
+
+            ttk.Label(row, text="  t/A:").pack(side="left", padx=2)
+            thick_var = tk.StringVar(value=f"{layer.thickness:.0f}")
+            thick_entry = ttk.Entry(row, textvariable=thick_var, width=8)
+            thick_entry.pack(side="left", padx=2)
+            if layer.thickness_param is not None:
+                # Bind Return/FocusOut to update thickness_param
+                def make_thick_callback(_idx=idx, _var=thick_var):
+                    def callback(*_):
+                        try:
+                            new_t = float(_var.get())
+                            if self.layers[_idx].thickness_param is not None:
+                                self.layers[_idx].thickness_param.value = new_t
+                                self.layers[_idx].thickness = new_t
+                                self._refresh_diagram()
+                        except ValueError:
+                            pass
+                    return callback
+                thick_var.trace_add("write", make_thick_callback())
+
+            # DispersionModelCard(s) below
+            card_frame = ttk.Frame(frame)
+            card_frame.pack(side="top", fill="x", padx=2, pady=2)
+            cards = []
+            for dm in layer.dispersion_models:
+                card = self._build_dispersion_card(card_frame, dm, idx, dm_idx=len(cards))
+                cards.append(card)
+            if layer.source == "mixed":
+                # Sub-A / Sub-B compressed (advanced; MVP just shows vf_B)
+                ttk.Label(card_frame, text=f"mixed vf_B={layer.vf_B}").pack(side="left", padx=2)
+
+            # "Add dispersion" button
+            if layer.source == "model":
+                ttk.Button(
+                    card_frame,
+                    text="+ Dispersion",
+                    command=lambda _idx=idx: self._on_add_dispersion(_idx),
+                ).pack(side="left", padx=2)
+
+            self._layer_widgets.append({
+                "frame": frame,
+                "picker": picker,
+                "name_var": name_var,
+                "thick_var": thick_var,
+                "cards": cards,
+                "card_frame": card_frame,
+            })
+
+    def _build_dispersion_card(self, parent, dm: DispersionModel, layer_idx: int, dm_idx: int) -> DispersionModelCard:
+        def on_kind_change(new_kind: str):
+            dm.kind = new_kind
+            # Re-create params from preset
+            preset = DISPERSION_PRESETS[new_kind]
+            dm.param_dict.clear()
+            from refnx.analysis import Parameter
+            for pname, (val, bounds) in preset.items():
+                dm.param_dict[pname] = Parameter(
+                    value=val, vary=True, bounds=bounds, name=f"{new_kind}_{pname}",
+                )
+            self._render_layer_widgets()
+            self._refresh_diagram()
+
+        def on_remove():
+            self.layers[layer_idx].dispersion_models.pop(dm_idx)
+            self._render_layer_widgets()
+            self._refresh_diagram()
+
+        def on_param_change(_value: float):
+            # Just refresh the diagram (no auto-generate to avoid lag)
+            self._refresh_diagram()
+
+        card = DispersionModelCard(
+            parent,
+            kind=dm.kind,
+            on_kind_change=on_kind_change,
+            on_remove=on_remove,
+            on_param_change=on_param_change,
+        )
+        card.pack(side="top", fill="x", padx=2, pady=2)
+        return card
+
+    def _on_source_change(self, layer_idx: int, new_source: str) -> None:
+        if 0 <= layer_idx < len(self.layers):
+            layer = self.layers[layer_idx]
+            if layer.source == new_source:
+                return
+            layer.source = new_source
+            if new_source == "model" and not layer.dispersion_models:
+                layer.dispersion_models = [DispersionModel("Cauchy")]
+            self._render_layer_widgets()
+            self._refresh_diagram()
+
+    def _on_name_change(self, layer_idx: int, new_name: str) -> None:
+        if 0 <= layer_idx < len(self.layers):
+            self.layers[layer_idx].name = new_name
+            self._refresh_diagram()
+
+    def _on_add_dispersion(self, layer_idx: int) -> None:
+        if 0 <= layer_idx < len(self.layers):
+            self.layers[layer_idx].dispersion_models.append(DispersionModel("Lorentz"))
+            self._render_layer_widgets()
+            self._refresh_diagram()
+
+    def _on_add_layer(self) -> None:
+        # Insert a new middle layer before ambient
+        new = Layer(name=f"layer{len(self.layers)}", source="model")
+        new.dispersion_models = [DispersionModel("Cauchy")]
+        # Insert before the last (ambient) layer
+        self.layers.insert(len(self.layers) - 1, new)
+        self._render_layer_widgets()
+        self._refresh_diagram()
+
+    def _on_remove_layer(self) -> None:
+        # Remove the second-to-last (a middle layer) if any
+        if len(self.layers) > 2:  # substrate + at least one middle + ambient
+            idx = len(self.layers) - 2
+            self.layers.pop(idx)
+            self._render_layer_widgets()
+            self._refresh_diagram()
+
+    def _refresh_diagram(self) -> None:
+        with contextlib.suppress(Exception):
+            draw_stack_diagram(self.diagram_canvas, self.layers)
+
+    # ----- generate -----
+    def _build_structure(self) -> Structure:
+        # Sync widget values to layer.thickness_param before building
+        for w in self._layer_widgets:
+            try:
+                float(w["thick_var"].get())
+                if self.layers[w.get("idx", 0)]:
+                    pass
+            except (ValueError, IndexError):
+                pass
+        # Build structure: ensure exactly one is_substrate and one is_ambient
+        s = Structure(self.layers)
+        return s
+
+    def _on_generate(self) -> None:
+        try:
+            wl_min = float(self.wl_min_var.get())
+            wl_max = float(self.wl_max_var.get())
+            aoi = float(self.aoi_var.get())
+        except ValueError:
+            messagebox.showerror("Error", "Wavelength / AOI must be numeric")
+            return
+        if wl_min >= wl_max:
+            messagebox.showerror("Error", "wl_min must be < wl_max")
+            return
+        try:
+            structure = self._build_structure()
+        except ValueError as e:
+            messagebox.showerror("Error", str(e))
+            return
+
+        # Run DB range check
+        wl = np.linspace(wl_min, wl_max, 200)
+        warnings = check_db_ranges(self.layers, wl)
+        if warnings:
+            messagebox.showwarning(
+                "DB range warning",
+                "\n\n".join(warnings) + "\n\nProceeding with fallback (n=1, k=0).",
+            )
+
+        try:
+            wl_out, psi, delta = generate(structure, aoi, wl)
+        except Exception as e:
+            messagebox.showerror("Generate failed", str(e))
+            return
+
+        # Cache last result for export
+        self.last_wl = wl_out
+        self.last_psi = psi
+        self.last_delta = delta
+        self.last_aoi = aoi
+
+        # Plot Psi/Delta
+        self.ax_psi.clear()
+        self.ax_delta.clear()
+        self.ax_psi.plot(wl_out, psi, "b-")
+        self.ax_psi.set_ylabel("Psi (deg)")
+        self.ax_psi.grid(True)
+        self.ax_delta.plot(wl_out, delta, "r-")
+        self.ax_delta.set_ylabel("Delta (deg)")
+        self.ax_delta.set_xlabel("wavelength (nm)")
+        self.ax_delta.grid(True)
+        self.fig_pd.tight_layout()
+        self.canvas_pd.draw()
+
+        # Plot n, k for middle layers only
+        self.ax_n.clear()
+        self.ax_k.clear()
+        for layer in self.layers:
+            if layer.is_substrate or layer.is_ambient:
+                continue
+            try:
+                eps1, eps2, n, k = layer_epsilon(layer, wl_out)
+                self.ax_n.plot(wl_out, np.atleast_1d(n), label=layer.name)
+                self.ax_k.plot(wl_out, np.atleast_1d(k), label=layer.name)
+            except Exception:
+                pass
+        self.ax_n.set_ylabel("n")
+        self.ax_n.legend(loc="best", fontsize=8)
+        self.ax_n.grid(True)
+        self.ax_k.set_ylabel("k")
+        self.ax_k.set_xlabel("wavelength (nm)")
+        self.ax_k.grid(True)
+        self.fig_nk.tight_layout()
+        self.canvas_nk.draw()
+
+        # Plot eps
+        self.ax_eps1.clear()
+        self.ax_eps2.clear()
+        for layer in self.layers:
+            if layer.is_substrate or layer.is_ambient:
+                continue
+            try:
+                eps1, eps2, _, _ = layer_epsilon(layer, wl_out)
+                self.ax_eps1.plot(wl_out, np.atleast_1d(eps1), label=layer.name)
+                self.ax_eps2.plot(wl_out, np.atleast_1d(eps2), label=layer.name)
+            except Exception:
+                pass
+        self.ax_eps1.set_ylabel("eps1")
+        self.ax_eps1.legend(loc="best", fontsize=8)
+        self.ax_eps1.grid(True)
+        self.ax_eps2.set_ylabel("eps2")
+        self.ax_eps2.set_xlabel("wavelength (nm)")
+        self.ax_eps2.grid(True)
+        self.fig_eps.tight_layout()
+        self.canvas_eps.draw()
+
+    def _on_export_csv(self) -> None:
+        if self.last_wl is None:
+            messagebox.showwarning("No data", "Run Generate first")
+            return
+        path = pick_save_path(self.frame, default_name="synth.csv")
+        if not path:
+            return
+        try:
+            e = 1240.0 / self.last_wl
+            write_se_csv(
+                path, self.last_wl,
+                np.full_like(self.last_wl, self.last_aoi),
+                self.last_psi, self.last_delta,
+                energy_eV=e,
+            )
+            messagebox.showinfo("Exported", f"Saved to {path}")
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e))
+
+    def _on_export_diagram(self) -> None:
+        path = pick_save_path(self.frame, default_name="stack.png")
+        if not path:
+            return
+        try:
+            render_diagram_matplotlib(self.layers, path)
+            messagebox.showinfo("Exported", f"Saved diagram to {path}")
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e))
 
 
 __all__ = ["GeneratorTab"]
