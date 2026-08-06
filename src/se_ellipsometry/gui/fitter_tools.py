@@ -1,0 +1,891 @@
+"""gui/fitter_tools -- Tools dialogs for the Fitter tab.
+
+Phase 19: full port of the legacy SE_GUIFit_v0.9.8.py tools:
+
+  show_invert_dialog(tab)          -- _action_invert_to_nk
+  show_fit_epsilon_dialog(tab)     -- _action_fit_epsilon_analytic (v0.9.2 unified)
+  show_epsilon_spectrum(tab)       -- _action_show_epsilon2
+
+All three receive the FitterTab instance so they can read data / layers
+and write results back (log, apply_to_substrate, last_* caches).
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+import numpy as np
+from matplotlib.figure import Figure
+
+from se_ellipsometry.gui.shared_widgets import embed_matplotlib, pick_save_path
+
+# ---------------------------------------------------------------------------
+# Invert Psi,Delta -> n,k,eps
+# ---------------------------------------------------------------------------
+
+def _invert_spectrum(tab) -> dict | None:
+    """Run inversion with delta-sign detection; cache + return df dict."""
+    from se_ellipsometry.optics.se_inversion import (
+        detect_delta_convention,
+        invert_dataframe,
+    )
+
+    aoi = tab.aois if tab.aois is not None else np.full_like(tab.wavelengths, tab.aoi)
+    sign_check = detect_delta_convention(
+        np.asarray(tab.psi_meas, dtype=float),
+        np.asarray(tab.delta_meas, dtype=float),
+        n_ambient=1.0,
+    )
+    delta_use = sign_check["suggested_delta"]
+    sign_corrected = not sign_check["sign_correct"]
+    if sign_corrected:
+        tab.log(
+            f"  Invert: Delta sign auto-corrected "
+            f"({sign_check['k_negative_fraction'] * 100:.0f}% k<0 with raw Delta; "
+            f"using -Delta internally (refnx convention))."
+        )
+    else:
+        tab.log(
+            f"  Invert: Delta sign OK "
+            f"(k_negative_fraction={sign_check['k_negative_fraction'] * 100:.1f}%)."
+        )
+    df = invert_dataframe(
+        tab.psi_meas, delta_use, aoi, n_ambient=1.0, wavelength_nm=tab.wavelengths,
+    )
+    tab.last_inversion = {
+        "wavelength_nm": np.asarray(tab.wavelengths, dtype=float),
+        "n": df["n"].to_numpy(),
+        "k": df["k"].to_numpy(),
+        "eps1": df["eps1"].to_numpy(),
+        "eps2": df["eps2"].to_numpy(),
+        "delta_use": delta_use,
+        "sign_corrected": sign_corrected,
+        "sign_check": sign_check,
+    }
+    return tab.last_inversion
+
+
+def show_invert_dialog(tab) -> None:
+    """(v0.6 legacy) Analytical inversion: Ψ, Δ, AOI -> n, k, ε1, ε2.
+
+    Assumes a BARE (semi-infinite) substrate; with a film the result is
+    a 'pseudo' n,k (sanity check only).
+    """
+    if not tab._require_data():
+        return
+    try:
+        inv = _invert_spectrum(tab)
+    except Exception as e:
+        messagebox.showerror("Invert failed", str(e))
+        return
+    wl = inv["wavelength_nm"]
+    n_arr, k_arr = inv["n"], inv["k"]
+    eps1, eps2 = inv["eps1"], inv["eps2"]
+
+    win = tk.Toplevel(tab.frame)
+    win.title("Inverted n, k, ε")
+    win.geometry("900x640")
+
+    info = ttk.Label(
+        win,
+        text=(
+            "Bare-substrate analytic inversion (pseudo n,k if a film is present).\n"
+            f"Delta sign: {'auto-corrected' if inv['sign_corrected'] else 'OK'}  |  "
+            f"N = {len(wl)} pts\n"
+            "Use 'Fit analytic inverted ε' to fit oscillators to this spectrum."
+        ),
+        foreground="gray", justify=tk.LEFT, wraplength=860,
+    )
+    info.pack(fill="x", padx=8, pady=4)
+
+    # Table (sampled)
+    tree_frame = ttk.Frame(win)
+    tree_frame.pack(fill="both", expand=True, padx=8, pady=4)
+    tree = ttk.Treeview(
+        tree_frame, columns=("wl", "n", "k", "eps1", "eps2"),
+        show="headings", height=12,
+    )
+    for col, w in [("wl", 80), ("n", 90), ("k", 90), ("eps1", 100), ("eps2", 100)]:
+        tree.heading(col, text=col)
+        tree.column(col, width=w)
+    vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=vsb.set)
+    tree.pack(side="left", fill="both", expand=True)
+    vsb.pack(side="right", fill="y")
+    step = max(1, len(wl) // 400)
+    for i in range(0, len(wl), step):
+        tree.insert(
+            "", "end",
+            values=(f"{wl[i]:.1f}", f"{n_arr[i]:.4f}", f"{k_arr[i]:.4f}",
+                    f"{eps1[i]:.3f}", f"{eps2[i]:.3f}"),
+        )
+
+    # Plot: n,k | eps1,eps2
+    fig = Figure(figsize=(8.5, 3.4), dpi=100)
+    ax1 = fig.add_subplot(121)
+    ax1.plot(wl, n_arr, "b-", lw=1.4, label="n")
+    ax1.plot(wl, k_arr, "r-", lw=1.4, label="k")
+    ax1.set(xlabel="λ (nm)", ylabel="n, k")
+    ax1.legend(fontsize=8)
+    ax1.grid(alpha=0.3)
+    ax2 = fig.add_subplot(122)
+    ax2.plot(wl, eps1, "b-", lw=1.4, label="ε1")
+    ax2.plot(wl, eps2, "r-", lw=1.4, label="ε2")
+    ax2.set(xlabel="λ (nm)", ylabel="ε1, ε2")
+    ax2.legend(fontsize=8)
+    ax2.grid(alpha=0.3)
+    fig.tight_layout()
+    embed_matplotlib(win, fig)
+
+    # Summary
+    i_max = int(np.argmax(eps2))
+    peak_wl = wl[i_max]
+    peak_eps2 = eps2[i_max]
+    summary = (
+        f"n range [{n_arr.min():.3f}, {n_arr.max():.3f}], "
+        f"k max {k_arr.max():.3f}, "
+        f"eps2 peak {peak_eps2:.3f} at {peak_wl:.1f} nm ({1240.0 / peak_wl:.3f} eV)"
+    )
+    ttk.Label(win, text=summary, foreground="#0066cc").pack(fill="x", padx=8, pady=2)
+
+    def _export():
+        import pandas as pd
+
+        path = pick_save_path(win, default_name="inverted_nk.csv")
+        if not path:
+            return
+        df = pd.DataFrame({
+            "wavelength_nm": wl, "n": n_arr, "k": k_arr,
+            "eps1": eps1, "eps2": eps2,
+        })
+        df.to_csv(path, index=False)
+        tab.log(f"✓ exported inversion -> {path}")
+        messagebox.showinfo("Exported", f"Saved to {path}")
+
+    btns = ttk.Frame(win)
+    btns.pack(fill="x", padx=8, pady=4)
+    ttk.Button(btns, text="Export CSV", command=_export).pack(side="left", padx=4)
+    ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=4)
+
+    tab.log(
+        f"  inverted {len(wl)} points -- n range [{n_arr.min():.3f}, {n_arr.max():.3f}]"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fit analytic inverted epsilon (unified eps1/eps2/both dialog)
+# ---------------------------------------------------------------------------
+
+def _build_refellips_model(kind: str, params: dict):
+    """Build a refellips-compatible model object for n_complex mode."""
+    from se_ellipsometry.core.layer import DispersionModel
+
+    dm = DispersionModel(kind)
+    for pname, val in params.items():
+        if pname in dm.param_dict:
+            dm.param_dict[pname].value = val
+    return dm.build()
+
+
+def _fit_eps_with_target(tab, wl, eps1_data, eps2_data, models, target, combination_mode):
+    """Dispatch to the right se_epsilon fitter."""
+    from se_ellipsometry.optics.se_epsilon import (
+        fit_models_to_epsilon,
+        fit_models_to_epsilon_both,
+    )
+
+    if target == "both":
+        return fit_models_to_epsilon_both(
+            wl, eps1_data, eps2_data, models=models,
+            combination_mode=combination_mode,
+        )
+    return fit_models_to_epsilon(
+        wl,
+        eps1_data=eps1_data if target == "eps1" else None,
+        eps2_data=eps2_data if target == "eps2" else None,
+        models=models, target=target,
+        combination_mode=combination_mode,
+    )
+
+
+def show_fit_epsilon_dialog(tab) -> None:
+    """(v0.9.2 legacy) Unified dialog: fit oscillators to inverted epsilon.
+
+    Target radio: eps1 / eps2 / eps1+eps2 joint (default joint).
+    Oscillator cards: kind + params (val/vary/bounds), add/remove.
+    Live preview (eps2 + eps1 + residual stacked) with per-oscillator
+    components; Cache/Restore; combination mode eps vs n_complex;
+    Apply to substrate (v0.9.8: transferred params default vary=True).
+    """
+    if not tab._require_data():
+        return
+    # Ensure inversion exists (auto-invert if missing)
+    inv = getattr(tab, "last_inversion", None)
+    if inv is None:
+        try:
+            inv = _invert_spectrum(tab)
+        except Exception as e:
+            messagebox.showerror("Invert failed", str(e))
+            return
+    wl = np.asarray(inv["wavelength_nm"], dtype=float)
+    energies = 1240.0 / wl
+    eps1_data = np.asarray(inv["eps1"], dtype=float)
+    eps2_data = np.asarray(inv["eps2"], dtype=float)
+    inv.get("sign_check")
+    sign_note = (
+        f"Delta sign: {'corrected' if inv.get('sign_corrected') else 'OK'}\n"
+    )
+
+    from se_ellipsometry.optics.se_epsilon import (
+        MODEL_PARAM_SPECS,
+        eps1_formula,
+        eps2_formula,
+    )
+
+    win = tk.Toplevel(tab.frame)
+    win.title("Fit analytic inverted ε")
+    win.geometry("1100x780")
+
+    info = ttk.Label(
+        win,
+        text=(
+            "Fit a sum of oscillators to bare-substrate inverted ε(ω).\n"
+            "Each oscillator's params can be varied or fixed. After Fit, row "
+            "entries auto-update; Cache saves/restores config.\n"
+            + sign_note +
+            "Strong absorption (k_max >~5) → inversion numerically unstable; "
+            "use Fit Lorentz to (Psi,Delta) instead."
+        ),
+        foreground="gray", justify=tk.LEFT, wraplength=1060,
+    )
+    info.pack(fill="x", padx=8, pady=4)
+
+    # Inputs info bar
+    info_frame = ttk.LabelFrame(win, text="Inputs (from last inversion)", padding=5)
+    info_frame.pack(fill="x", padx=8, pady=4)
+    idx_peak = int(np.argmax(eps2_data))
+    En_peak = float(energies[idx_peak])
+    peak_eps2 = float(eps2_data[idx_peak])
+    ttk.Label(info_frame, text=f"  N points: {len(wl)}").grid(row=0, column=0, sticky="w", padx=4)
+    ttk.Label(info_frame, text=f"  eps2 peak: {peak_eps2:.4g}").grid(row=0, column=1, sticky="w", padx=4)
+    ttk.Label(
+        info_frame, text=f"  peak energy: {En_peak:.4f} eV (= {wl[idx_peak]:.1f} nm)",
+    ).grid(row=0, column=2, sticky="w", padx=4)
+    ttk.Label(
+        info_frame,
+        text=f"  Delta sign: {'corrected' if inv.get('sign_corrected') else 'OK'}",
+    ).grid(row=0, column=3, sticky="w", padx=4)
+
+    # Target radio
+    target_frame = ttk.Frame(win)
+    target_frame.pack(fill="x", padx=8, pady=2)
+    ttk.Label(target_frame, text="Fit target:").pack(side="left", padx=(0, 6))
+    target_var = tk.StringVar(value="both")
+    for text, val in [("eps2", "eps2"), ("eps1", "eps1"), ("joint eps1+eps2", "both")]:
+        ttk.Radiobutton(
+            target_frame, text=text, variable=target_var, value=val,
+            command=lambda: _redraw_preview_local(),
+        ).pack(side="left", padx=4)
+
+    # Combination mode
+    combo_frame = ttk.Frame(win)
+    combo_frame.pack(fill="x", padx=8, pady=2)
+    ttk.Label(combo_frame, text="Combination:").pack(side="left", padx=(0, 4))
+    combination_mode_var = tk.StringVar(value="eps")
+    ttk.Radiobutton(
+        combo_frame, text="eps", variable=combination_mode_var, value="eps",
+    ).pack(side="left", padx=2)
+    ttk.Radiobutton(
+        combo_frame, text="n_complex", variable=combination_mode_var, value="n_complex",
+    ).pack(side="left", padx=2)
+    ttk.Label(
+        combo_frame,
+        text="(eps=direct; n_complex=matches refellips/SE_DataGenerator)",
+        foreground="gray",
+    ).pack(side="left", padx=8)
+
+    # Paned: left oscillators, right plot
+    paned = ttk.PanedWindow(win, orient=tk.HORIZONTAL)
+    paned.pack(fill="both", expand=True, padx=8, pady=4)
+    left_pane = ttk.Frame(paned)
+    right_pane = ttk.Frame(paned)
+    paned.add(left_pane, weight=2)
+    paned.add(right_pane, weight=3)
+
+    # Oscillator list (scrollable)
+    list_outer = ttk.LabelFrame(left_pane, text="Oscillators", padding=5)
+    list_outer.pack(fill="both", expand=True)
+    canvas = tk.Canvas(list_outer, height=300)
+    scrollbar = ttk.Scrollbar(list_outer, orient="vertical", command=canvas.yview)
+    list_frame = ttk.Frame(canvas)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+    canvas.create_window((0, 0), window=list_frame, anchor="nw")
+
+    def _on_list_config(_e):
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+    list_frame.bind("<Configure>", _on_list_config)
+    osc_rows: list[dict] = []
+    _syncing_local = [False]
+
+    def _make_param_widgets(parent_frame, pname, pspec):
+        if pname is None:
+            return None, None, None
+        val0, bounds0, vary0 = pspec
+        row_f = ttk.Frame(parent_frame)
+        row_f.pack(fill="x", padx=2, pady=1)
+        ttk.Label(row_f, text=pname + ":", width=6).pack(side="left", padx=2)
+        val_var = tk.StringVar(value=f"{val0:.4g}")
+        ttk.Entry(row_f, textvariable=val_var, width=9).pack(side="left", padx=2)
+        vary_var = tk.BooleanVar(value=vary0)
+        ttk.Checkbutton(row_f, text="v", variable=vary_var, width=2).pack(side="left", padx=2)
+        bnd_var = tk.StringVar(value=f"[{bounds0[0]:.3g},{bounds0[1]:.3g}]")
+        ttk.Entry(row_f, textvariable=bnd_var, width=15).pack(side="left", padx=2)
+        return val_var, vary_var, bnd_var
+
+    def _attach_traces_local(meta):
+        def _make_trace_cb():
+            def cb(*_a):
+                if not _syncing_local[0]:
+                    _redraw_preview_local()
+            return cb
+
+        for _pname, (val_var, _vary_var, _bnd_var) in meta["param_states"].items():
+            val_var.trace_add("write", _make_trace_cb())
+
+    def _redraw_preview_local(fit_total_eps1=None, fit_total_eps2=None, result=None):
+        if preview_fig_holder["fig"] is None:
+            return
+        models = _read_models_from_rows_local()
+        try:
+            fig = preview_fig_holder["fig"]
+            canvas_w = preview_fig_holder["canvas"]
+            fig.clear()
+            colors = ["C0", "C1", "C2", "C3", "C4", "C5"]
+            ax_e2 = fig.add_subplot(311)
+            ax_e1 = fig.add_subplot(312, sharex=ax_e2)
+            ax_r = fig.add_subplot(313, sharex=ax_e2)
+            fig.set_size_inches(7, 7.5)
+
+            use_post_fit_e2 = (fit_total_eps2 is not None) and (result is not None)
+            use_post_fit_e1 = (fit_total_eps1 is not None) and (result is not None)
+
+            # ---- eps2 panel ----
+            ax_e2.plot(energies, eps2_data, "k.-", ms=3, lw=0.8, label="data eps2")
+            total_e2 = np.zeros_like(energies)
+            comps_e2 = _compute_osc_components(models, result, "eps2") if use_post_fit_e2 \
+                else _compute_live_components(models, eps2_formula, energies, "eps2_idx")
+            for i, (kind_name, e2_comp) in enumerate(comps_e2):
+                if np.any(np.abs(e2_comp) > 1e-15):
+                    ax_e2.plot(energies, e2_comp, "--", color=colors[i % 6], lw=1.0,
+                               alpha=0.85, label=f"{kind_name}")
+                total_e2 += e2_comp
+            if fit_total_eps2 is not None:
+                total_e2 = np.asarray(fit_total_eps2, dtype=float)
+            ax_e2.plot(
+                energies, total_e2, "r-", lw=1.6,
+                label="fit sum" if fit_total_eps2 is not None else "sum (live)",
+            )
+            ax_e2.set(xlabel="", ylabel="ε2")
+            ax_e2.legend(fontsize=7, loc="best")
+            ax_e2.grid(alpha=0.3)
+
+            # ---- eps1 panel ----
+            ax_e1.plot(energies, eps1_data, "k.-", ms=3, lw=0.8, label="data eps1")
+            total_e1 = np.zeros_like(energies)
+            comps_e1 = _compute_osc_components(models, result, "eps1") if use_post_fit_e1 \
+                else _compute_live_components(models, eps1_formula, energies, "eps1_idx")
+            for i, (kind_name, e1_comp) in enumerate(comps_e1):
+                if np.any(np.abs(e1_comp) > 1e-15):
+                    ax_e1.plot(energies, e1_comp, "--", color=colors[i % 6], lw=1.0,
+                               alpha=0.85, label=f"{kind_name}")
+                total_e1 += e1_comp
+            if fit_total_eps1 is not None:
+                total_e1 = np.asarray(fit_total_eps1, dtype=float)
+            ax_e1.plot(
+                energies, total_e1, "r-", lw=1.6,
+                label="fit sum" if fit_total_eps1 is not None else "sum (live)",
+            )
+            ax_e1.set(xlabel="", ylabel="ε1")
+            ax_e1.legend(fontsize=7, loc="best")
+            ax_e1.grid(alpha=0.3)
+
+            # ---- residual panel ----
+            has_any = False
+            if fit_total_eps2 is not None:
+                res_e2 = eps2_data - np.asarray(fit_total_eps2, dtype=float)
+                ax_r.plot(energies, res_e2, "g.-", ms=3, lw=0.8, label="residual ε2")
+                has_any = True
+            if fit_total_eps1 is not None:
+                res_e1 = eps1_data - np.asarray(fit_total_eps1, dtype=float)
+                ax_r.plot(energies, res_e1, "m.-", ms=2, lw=0.6, alpha=0.7, label="residual ε1")
+                has_any = True
+            if has_any:
+                ax_r.axhline(0, color="k", lw=0.5, ls="--", alpha=0.5)
+                res_sq = 0.0
+                res_n = 0
+                if fit_total_eps2 is not None:
+                    res_sq += np.sum(res_e2 ** 2)
+                    res_n += len(res_e2)
+                if fit_total_eps1 is not None:
+                    res_sq += np.sum(res_e1 ** 2)
+                    res_n += len(res_e1)
+                rmse = np.sqrt(res_sq / max(res_n, 1))
+                ax_r.text(0.02, 0.95, f"RMSE = {rmse:.3e}  ({res_n} pts)",
+                          transform=ax_r.transAxes, fontsize=8, verticalalignment="top",
+                          bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.5))
+                ax_r.set(xlabel="E (eV)", ylabel="residual")
+                ax_r.legend(fontsize=7, loc="best")
+                ax_r.grid(alpha=0.3)
+            else:
+                ax_r.text(0.5, 0.5, "Click Fit to show residual",
+                          transform=ax_r.transAxes, ha="center", va="center",
+                          fontsize=10, color="gray")
+                ax_r.set(xlabel="E (eV)", ylabel="residual")
+                ax_r.grid(alpha=0.3)
+            fig.tight_layout()
+            canvas_w.draw()
+        except Exception as e:
+            tab.log(f"  preview error: {e}")
+
+    def _compute_osc_components(models, result, which):
+        """Per-oscillator eps1/eps2 components from fitted params."""
+        out = []
+        for mi, m in enumerate(result["models"]):
+            kind = type(m).__name__
+            m_params = {}
+            for pr in result["params"]:
+                if pr["model_idx"] == mi:
+                    pname = pr["name"].split("_", 1)[1]
+                    m_params[pname] = pr["value"]
+            if which == "eps1":
+                comp = eps1_formula(kind, m_params, energies)
+            else:
+                _, comp = eps2_formula(kind, m_params, energies)
+            out.append((kind, comp))
+        return out
+
+    def _compute_live_components(models, formula_fn, energies_arr, idx_attr):
+        out = []
+        for _i, m in enumerate(models):
+            flat = {p: pv["value"] for p, pv in m["params"].items()}
+            res = formula_fn(m["kind"], flat, energies_arr)
+            comp = res if idx_attr == "eps1_idx" else res[1]
+            out.append((m["kind"], comp))
+        return out
+
+    def _read_models_from_rows_local():
+        models = []
+        for o in osc_rows:
+            params = {}
+            for pname, (val_var, vary_var, bnd_var) in o["param_states"].items():
+                try:
+                    val = float(val_var.get())
+                except ValueError:
+                    val = 1.0
+                vary = bool(vary_var.get())
+                try:
+                    bnd_str = bnd_var.get().strip("[]").split(",")
+                    bounds = (float(bnd_str[0]), float(bnd_str[1]))
+                except Exception:
+                    bounds = (0.001, 200.0)
+                params[pname] = {"value": val, "vary": vary, "bounds": bounds}
+            models.append({"kind": o["kind"], "name": o["name"], "params": params})
+        return models
+
+    def add_oscillator_local(kind="Lorentz"):
+        idx = len(osc_rows) + 1
+        name = f"{kind}{idx}"
+        spec = MODEL_PARAM_SPECS[kind]
+        card = ttk.LabelFrame(list_frame, text=f"  #{idx}   {kind}   ", padding=4)
+        card.pack(fill="x", padx=2, pady=3, anchor="nw")
+        hdr = ttk.Frame(card)
+        hdr.pack(fill="x", pady=(0, 2))
+        rm_btn = ttk.Button(hdr, text="Remove", width=8)
+        rm_btn.pack(side="right", padx=2)
+        param_widgets = {}
+        for pname, pspec in spec.items():
+            vv, vrv, bv = _make_param_widgets(card, pname, pspec)
+            param_widgets[pname] = (vv, vrv, bv)
+        meta = {
+            "kind": kind, "name": name, "idx": idx,
+            "widgets": {"card": card}, "param_states": param_widgets,
+            "remove_btn": rm_btn,
+        }
+
+        def make_rm(this_meta):
+            def _rm():
+                this_meta["widgets"]["card"].destroy()
+                osc_rows.remove(this_meta)
+                for ri, o in enumerate(osc_rows, start=1):
+                    o["idx"] = ri
+                    o["widgets"]["card"].configure(text=f"  #{ri}   {o['kind']}   ")
+                    o["name"] = f"{o['kind']}{ri}"
+                _redraw_preview_local()
+            return _rm
+
+        rm_btn.configure(command=make_rm(meta))
+        osc_rows.append(meta)
+        _attach_traces_local(meta)
+        _redraw_preview_local()
+
+    # Add buttons (2 rows: common / rest)
+    add_row1 = ttk.Frame(left_pane)
+    add_row1.pack(fill="x", padx=4, pady=2)
+    for kind in ["Lorentz", "Drude", "Cauchy"]:
+        ttk.Button(add_row1, text=f"+ {kind}",
+                   command=lambda k=kind: add_oscillator_local(k)).pack(side="left", padx=2)
+    add_row2 = ttk.Frame(left_pane)
+    add_row2.pack(fill="x", padx=4, pady=2)
+    for kind in ["Gauss", "TaucLorentz", "Sellmeier"]:
+        ttk.Button(add_row2, text=f"+ {kind}",
+                   command=lambda k=kind: add_oscillator_local(k)).pack(side="left", padx=2)
+
+    # Cache / Reset cache
+    cache_row = ttk.Frame(left_pane)
+    cache_row.pack(fill="x", padx=4, pady=2)
+    cache_state = {"cached": None}
+    cache_label = ttk.Label(cache_row, text="(no cache)")
+    cache_label.pack(side="left", padx=8)
+
+    def _do_cache_local():
+        cache_state["cached"] = _read_models_from_rows_local()
+        cache_label.configure(text=f"(cached {len(cache_state['cached'])} oscillators)")
+        tab.log(f"  cached {len(cache_state['cached'])} oscillators")
+
+    def _do_reset_cache_local():
+        if cache_state["cached"] is None:
+            messagebox.showinfo("No cache", "Click Cache first", parent=win)
+            return
+        for o in list(osc_rows):
+            o["widgets"]["card"].destroy()
+        osc_rows.clear()
+        for m in cache_state["cached"]:
+            add_oscillator_local(m["kind"])
+            meta = osc_rows[-1]
+            for pname, pst in meta["param_states"].items():
+                vv, vrv, bv = pst
+                if pname in m["params"]:
+                    vv.set(f"{m['params'][pname]['value']:.4g}")
+                    vrv.set(m["params"][pname]["vary"])
+                    bnd = m["params"][pname]["bounds"]
+                    bv.set(f"[{bnd[0]:.3g},{bnd[1]:.3g}]")
+        tab.log(f"  reset to {len(cache_state['cached'])} cached oscillators")
+
+    ttk.Button(cache_row, text="Cache", command=_do_cache_local).pack(side="left", padx=2)
+    ttk.Button(cache_row, text="Reset Cache", command=_do_reset_cache_local).pack(side="left", padx=2)
+
+    # Plot frame
+    plot_frame = ttk.LabelFrame(right_pane, text="Preview", padding=5)
+    plot_frame.pack(fill="both", expand=True)
+    preview_fig_holder: dict = {"fig": None, "canvas": None}
+    preview_fig_holder["fig"] = Figure(figsize=(7, 7.5), dpi=100)
+    preview_fig_holder["canvas"], _ = embed_matplotlib(plot_frame, preview_fig_holder["fig"])
+
+    # Result label
+    res_var = tk.StringVar(value="Result: (click Fit)")
+    ttk.Label(
+        win, textvariable=res_var, foreground="blue",
+        font=("Consolas", 10, "bold"), justify=tk.LEFT, wraplength=1060,
+    ).pack(fill="x", padx=8, pady=4)
+
+    def do_fit():
+        try:
+            import traceback as _tb
+
+            models = _read_models_from_rows_local()
+            if not models:
+                messagebox.showwarning("Empty", "Add at least one oscillator", parent=win)
+                return
+            target = target_var.get()
+            result = _fit_eps_with_target(
+                tab, wl, eps1_data, eps2_data, models,
+                target=target, combination_mode=combination_mode_var.get(),
+            )
+            lines_out = [
+                f"Fit (target={result.get('target', target)}): {result['n_vary']} vary, "
+                f"chi2_red={result['chi2_red']:.4e}, nfev={result['nfev']}, "
+                f"status={result['status']}",
+            ]
+            for pr in result["params"]:
+                err_s = f"+/- {pr['err']:.3g}" if pr["err"] is not None else "(fixed)"
+                lines_out.append(f"  {pr['name']:<14s} = {pr['value']:.6g}  {err_s}")
+            res_var.set("\n".join(lines_out))
+            tab.last_eps_fit = result
+            tab.log(f"  eps analytic fit (target={target}): chi2_red={result['chi2_red']:.4e}")
+
+            # Update rows with fitted values (suppress trace redraws)
+            _syncing_local[0] = True
+            for pr in result["params"]:
+                name = pr["name"]
+                if "_" not in name:
+                    continue
+                model_name, pname = name.split("_", 1)
+                for o in osc_rows:
+                    if o["name"] == model_name and pname in o["param_states"]:
+                        val_var, vary_var, _bnd = o["param_states"][pname]
+                        val_var.set(f"{pr['value']:.6g}")
+                        if pr["err"] is not None:
+                            vary_var.set(True)
+                        break
+            _syncing_local[0] = False
+
+            # Compute fit totals for preview
+            fit_total_eps1 = np.zeros_like(energies)
+            fit_total_eps2 = np.zeros_like(energies)
+            cm = combination_mode_var.get()
+            if cm == "n_complex":
+                wl_nm = 1240.0 / np.asarray(energies, dtype=float)
+                n_total = np.zeros_like(energies)
+                k_total = np.zeros_like(energies)
+                for mi, m in enumerate(result["models"]):
+                    kind = type(m).__name__
+                    m_params = {}
+                    for pr in result["params"]:
+                        if pr["model_idx"] == mi:
+                            pname = pr["name"].split("_", 1)[1]
+                            m_params[pname] = pr["value"]
+                    if m_params:
+                        _m = _build_refellips_model(kind, m_params)
+                        _n_ik = np.asarray(_m.complex(wl_nm), dtype=np.complex128)
+                        n_total += _n_ik.real
+                        k_total += _n_ik.imag
+                _combined = (n_total + 1j * k_total) ** 2
+                fit_total_eps1 = _combined.real
+                fit_total_eps2 = _combined.imag
+            else:  # 'eps'
+                for mi, m in enumerate(result["models"]):
+                    kind = type(m).__name__
+                    m_params = {}
+                    for pr in result["params"]:
+                        if pr["model_idx"] == mi:
+                            pname = pr["name"].split("_", 1)[1]
+                            m_params[pname] = pr["value"]
+                    if m_params:
+                        e1 = eps1_formula(kind, m_params, energies)
+                        _, e2 = eps2_formula(kind, m_params, energies)
+                        fit_total_eps1 += e1
+                        fit_total_eps2 += e2
+            _redraw_preview_local(
+                fit_total_eps1=fit_total_eps1,
+                fit_total_eps2=fit_total_eps2,
+                result=result,
+            )
+        except Exception as e:
+            messagebox.showerror("Fit error", str(e), parent=win)
+            _tb.print_exc()
+
+    def apply_to_substrate():
+        if getattr(tab, "last_eps_fit", None) is None:
+            messagebox.showwarning("No fit", "Click Fit first", parent=win)
+            return
+        from refnx.analysis import Parameter as P
+
+        from se_ellipsometry.core.layer import DispersionModel
+
+        result = tab.last_eps_fit
+        new_dm_list = []
+        for mi in range(len(result["models"])):
+            ps_for_mi = [pr for pr in result["params"] if pr["model_idx"] == mi]
+            kind = osc_rows[mi]["kind"]
+            new_param_dict = {}
+            for pr in ps_for_mi:
+                pname = pr["name"].split("_", 1)[1]
+                bounds = pr["bounds"]
+                new_param_dict[pname] = P(pr["value"], name=pname, bounds=bounds)
+                # (v0.9.8) default vary=True so layered fit can refine
+                new_param_dict[pname].vary = True
+            dm = DispersionModel(kind)
+            dm.param_dict = new_param_dict
+            new_dm_list.append(dm)
+        # Replace substrate dispersion models (layers[0] = substrate)
+        tab.layers[0].dispersion_models = new_dm_list
+        try:
+            tab._render_layer_widgets()
+            tab._refresh_diagram()
+        except Exception as e:
+            tab.log(f"  ! _render_layer_widgets failed: {e}")
+        tab.log(f"  applied {len(new_dm_list)} oscillators to substrate")
+        messagebox.showinfo(
+            "Applied",
+            f"Substrate dispersion set to {len(new_dm_list)} oscillator(s).\n"
+            "Layered fitter can now refine these as initial guesses.",
+            parent=win,
+        )
+
+    btns = ttk.Frame(win)
+    btns.pack(fill="x", padx=8, pady=4)
+    ttk.Button(btns, text="Fit", command=do_fit).pack(side="left", padx=4)
+    ttk.Button(btns, text="Apply to substrate (initial guess)", command=apply_to_substrate).pack(
+        side="left", padx=4,
+    )
+    ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=4)
+
+    # Start with one Lorentz oscillator
+    add_oscillator_local("Lorentz")
+
+
+# ---------------------------------------------------------------------------
+# Show ε(ω) spectrum (model)
+# ---------------------------------------------------------------------------
+
+def show_epsilon_spectrum(tab) -> None:
+    """(v0.6 legacy) Compute ε1(ω), ε2(ω) from current model layers and plot.
+
+    Also shows overall stack ε (thickness-weighted). 3 tabs:
+    Summary (4-subplot) / eps1 focus / n,k focus. Export CSV.
+    """
+    mid_layers = [ly for ly in tab.layers if not ly.is_substrate and not ly.is_ambient]
+    if not mid_layers:
+        messagebox.showwarning("No layer", "请先 + Add layer 加中间层")
+        return
+
+    if tab.wavelengths is not None and len(tab.wavelengths) > 0:
+        wl_min, wl_max = float(np.min(tab.wavelengths)), float(np.max(tab.wavelengths))
+        wl_grid = np.linspace(wl_min, wl_max, 200)
+    else:
+        wl_grid = np.linspace(400.0, 800.0, 200)
+
+    from se_ellipsometry.optics.se_epsilon import layer_epsilon, stack_overall_epsilon
+
+    spectra = []  # (name, eps1, eps2, n, k)
+    for layer in mid_layers:
+        try:
+            if layer.source == "model":
+                eps1, eps2, n, k = layer_epsilon(layer, wl_grid)
+                spectra.append((layer.name, eps1, eps2, n, k))
+            else:
+                tab.log(f"  ! skip {layer.name} (source={layer.source}, not model)")
+        except Exception as e:
+            tab.log(f"  ! layer {layer.name} epsilon failed: {e}")
+
+    # Overall stack epsilon
+    try:
+        structure = tab.build_structure()
+        stack_eps1, stack_eps2, n_avg, k_avg = stack_overall_epsilon(structure, wl_grid)
+        spectra.append(("stack (avg)", stack_eps1, stack_eps2, n_avg, k_avg))
+    except Exception as e:
+        tab.log(f"  ! stack epsilon failed: {e}")
+
+    if not spectra:
+        messagebox.showerror("Error", "No model spectra to plot")
+        return
+
+    import pandas as pd
+
+    out = {"wavelength_nm": wl_grid, "photon_energy_eV": 1240.0 / wl_grid}
+    for name, _eps1, eps2, n, _k in spectra:
+        out[f"{name}_n"] = n
+        out[f"{name}_k"] = k
+        out[f"{name}_eps1"] = eps1
+        out[f"{name}_eps2"] = eps2
+    df = pd.DataFrame(out)
+
+    win = tk.Toplevel(tab.frame)
+    win.title("ε(ω) spectrum")
+    win.geometry("1000x700")
+
+    info = ttk.Label(
+        win,
+        text=(
+            f"Computed from current model (ε = (n+ik)² = ε1 + i·ε2).\n"
+            f"{len(spectra)} spectrum/s shown.  Export CSV for full data."
+        ),
+        foreground="gray", justify=tk.LEFT, wraplength=960,
+    )
+    info.pack(fill="x", padx=8, pady=4)
+
+    notebook = ttk.Notebook(win)
+    notebook.pack(fill="both", expand=True, padx=8, pady=4)
+    tab_summary = ttk.Frame(notebook)
+    tab_eps1 = ttk.Frame(notebook)
+    tab_nk = ttk.Frame(notebook)
+    notebook.add(tab_summary, text="Summary (4-subplot)")
+    notebook.add(tab_eps1, text="eps1 focus")
+    notebook.add(tab_nk, text="n, k focus")
+
+    colors = ["C0", "C1", "C2", "C3"]
+
+    # Summary
+    fig = Figure(figsize=(9, 6), dpi=100)
+    ax_nk = fig.add_subplot(221)
+    ax_e1 = fig.add_subplot(222)
+    ax_e2 = fig.add_subplot(223)
+    ax_full = fig.add_subplot(224)
+    for (name, eps1, eps2, n, k), col in zip(spectra, colors, strict=False):
+        ax_nk.plot(wl_grid, n, color=col, lw=1.4, label=f"{name} n")
+        ax_nk.plot(wl_grid, k, color=col, lw=1.4, ls="--", label=f"{name} k")
+        ax_e1.plot(wl_grid, eps1, color=col, lw=1.4, label=f"{name} ε1")
+        ax_e2.plot(wl_grid, eps2, color=col, lw=1.4, label=f"{name} ε2")
+        ax_full.plot(1240.0 / wl_grid, eps2, color=col, lw=1.4, label=f"{name}")
+    ax_nk.set(xlabel="λ (nm)", ylabel="n, k")
+    ax_nk.legend(fontsize=8)
+    ax_nk.grid(alpha=0.3)
+    ax_e1.set(xlabel="λ (nm)", ylabel="ε1")
+    ax_e1.legend(fontsize=8)
+    ax_e1.grid(alpha=0.3)
+    ax_e2.set(xlabel="λ (nm)", ylabel="ε2")
+    ax_e2.legend(fontsize=8)
+    ax_e2.grid(alpha=0.3)
+    ax_full.set(xlabel="E (eV)", ylabel="ε2 (full)")
+    ax_full.legend(fontsize=8)
+    ax_full.grid(alpha=0.3)
+    fig.tight_layout()
+    embed_matplotlib(tab_summary, fig)
+
+    # eps1 focus
+    fig_eps1 = Figure(figsize=(9, 5), dpi=100)
+    ax_eps1_wl = fig_eps1.add_subplot(211)
+    ax_eps1_E = fig_eps1.add_subplot(212)
+    for (name, eps1, _eps2, _n, _k), col in zip(spectra, colors, strict=False):
+        ax_eps1_wl.plot(wl_grid, eps1, color=col, lw=1.4, label=f"{name}")
+        ax_eps1_E.plot(1240.0 / wl_grid, eps1, color=col, lw=1.4, label=f"{name}")
+    ax_eps1_wl.set(xlabel="λ (nm)", ylabel="ε1 (real part of ε)")
+    ax_eps1_wl.legend(fontsize=8)
+    ax_eps1_wl.grid(alpha=0.3)
+    ax_eps1_E.set(xlabel="E (eV)", ylabel="ε1")
+    ax_eps1_E.legend(fontsize=8)
+    ax_eps1_E.grid(alpha=0.3)
+    fig_eps1.tight_layout()
+    embed_matplotlib(tab_eps1, fig_eps1)
+
+    # n,k focus
+    fig_nk = Figure(figsize=(9, 5), dpi=100)
+    ax_n = fig_nk.add_subplot(211)
+    ax_k = fig_nk.add_subplot(212)
+    for (name, _e1, _e2, n, k), col in zip(spectra, colors, strict=False):
+        ax_n.plot(wl_grid, n, color=col, lw=1.4, label=f"{name} n")
+        ax_k.plot(wl_grid, k, color=col, lw=1.4, ls="--", label=f"{name} k")
+    ax_n.set(xlabel="λ (nm)", ylabel="n (real part of N)")
+    ax_n.legend(fontsize=8)
+    ax_n.grid(alpha=0.3)
+    ax_k.set(xlabel="λ (nm)", ylabel="k (imag part of N)")
+    ax_k.legend(fontsize=8)
+    ax_k.grid(alpha=0.3)
+    fig_nk.tight_layout()
+    embed_matplotlib(tab_nk, fig_nk)
+
+    def _export():
+        path = pick_save_path(win, default_name="eps_spectrum.csv")
+        if not path:
+            return
+        df.to_csv(path, index=False)
+        tab.log(f"✓ exported ε spectrum -> {path}")
+        messagebox.showinfo("Exported", f"Saved to {path}")
+
+    btns = ttk.Frame(win)
+    btns.pack(fill="x", padx=8, pady=4)
+    ttk.Button(btns, text="Export CSV", command=_export).pack(side="left", padx=4)
+    ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=4)
+
+    for name, _eps1, eps2, n, _k in spectra:
+        tab.log(
+            f"  ε2[{name}] range: [{eps2.min():.3e}, {eps2.max():.3e}]   "
+            f"n range: [{n.min():.3f}, {n.max():.3f}]"
+        )
+
+
+__all__ = ["show_epsilon_spectrum", "show_fit_epsilon_dialog", "show_invert_dialog"]
