@@ -112,9 +112,14 @@ class GeneratorTab:
         middle = ttk.Frame(self.frame)
         middle.pack(side="top", fill="both", expand=True, padx=4, pady=4)
 
-        # Layer stack panel (left)
-        left = ttk.Frame(middle)
-        left.pack(side="left", fill="y", padx=4)
+        # Layer stack panel (left) -- set a minimum width so ParamRow
+        # value/lb/ub entries don't get truncated. We use a tk.Frame
+        # wrapper (which has minsize) around the ttk.Frame content.
+        left_outer = tk.Frame(middle, width=380, height=1)
+        left_outer.pack(side="left", fill="y", padx=4, ipadx=4)
+        left_outer.pack_propagate(False)  # honour the explicit width
+        left = ttk.Frame(left_outer)
+        left.pack(side="top", fill="both", expand=True)
 
         # Diagram canvas
         self.diagram_canvas = tk.Canvas(
@@ -281,8 +286,8 @@ class GeneratorTab:
                 continue
             try:
                 eps1, eps2, n, k = layer_epsilon(layer, wl_out)
-                self.ax_n.plot(wl_out, np.atleast_1d(n), label=layer.name)
-                self.ax_k.plot(wl_out, np.atleast_1d(k), label=layer.name)
+                self.ax_n.plot(x, np.atleast_1d(n), label=layer.name)
+                self.ax_k.plot(x, np.atleast_1d(k), label=layer.name)
             except Exception:
                 pass
         if self.ax_n.get_legend_handles_labels()[0]:
@@ -294,12 +299,12 @@ class GeneratorTab:
             self.ax_n.grid(True)
         if self.ax_k.get_legend_handles_labels()[0]:
             self.ax_k.set_ylabel('k')
-            self.ax_k.set_xlabel('wavelength (nm)')
+            self.ax_k.set_xlabel(xlabel)
             self.ax_k.legend(loc='best', fontsize=8)
             self.ax_k.grid(True)
         else:
             self.ax_k.set_ylabel('k')
-            self.ax_k.set_xlabel('wavelength (nm)')
+            self.ax_k.set_xlabel(xlabel)
             self.ax_k.grid(True)
         self.fig_nk.tight_layout()
         self.canvas_nk.draw()
@@ -311,8 +316,8 @@ class GeneratorTab:
                 continue
             try:
                 eps1, eps2, _, _ = layer_epsilon(layer, wl_out)
-                self.ax_eps1.plot(wl_out, np.atleast_1d(eps1), label=layer.name)
-                self.ax_eps2.plot(wl_out, np.atleast_1d(eps2), label=layer.name)
+                self.ax_eps1.plot(x, np.atleast_1d(eps1), label=layer.name)
+                self.ax_eps2.plot(x, np.atleast_1d(eps2), label=layer.name)
             except Exception:
                 pass
         if self.ax_eps1.get_legend_handles_labels()[0]:
@@ -324,12 +329,12 @@ class GeneratorTab:
             self.ax_eps1.grid(True)
         if self.ax_eps2.get_legend_handles_labels()[0]:
             self.ax_eps2.set_ylabel('eps2')
-            self.ax_eps2.set_xlabel('wavelength (nm)')
+            self.ax_eps2.set_xlabel(xlabel)
             self.ax_eps2.legend(loc='best', fontsize=8)
             self.ax_eps2.grid(True)
         else:
             self.ax_eps2.set_ylabel('eps2')
-            self.ax_eps2.set_xlabel('wavelength (nm)')
+            self.ax_eps2.set_xlabel(xlabel)
             self.ax_eps2.grid(True)
         self.fig_eps.tight_layout()
         self.canvas_eps.draw()

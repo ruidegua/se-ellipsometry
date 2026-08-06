@@ -94,9 +94,14 @@ class FitterTab:
         body = ttk.Frame(self.frame)
         body.pack(side="top", fill="both", expand=True, padx=4, pady=4)
 
-        # Layer panel (left)
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="y", padx=4)
+        # Layer panel (left) -- set a minimum width so ParamRow
+        # value/lb/ub entries don't get truncated. We use a tk.Frame
+        # wrapper (which has minsize) around the ttk.Frame content.
+        left_outer = tk.Frame(body, width=380, height=1)
+        left_outer.pack(side="left", fill="y", padx=4, ipadx=4)
+        left_outer.pack_propagate(False)
+        left = ttk.Frame(left_outer)
+        left.pack(side="top", fill="both", expand=True)
 
         self.diagram_canvas = tk.Canvas(
             left, width=220, height=220, bg="white",
