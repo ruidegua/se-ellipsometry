@@ -54,6 +54,10 @@ coverage.xml
 .dmypy.json
 dmypy.json
 
+# --- Setuptools / build artifacts (editable install side effects) ---
+src/se_ellipsometry.egg-info/
+*.egg-info/
+
 # --- Project-local ---
 # Generated synthetic data lives outside the repo (D:\xiaorui_macOS\scripts\refellips\data\)
 data/synthetic/
