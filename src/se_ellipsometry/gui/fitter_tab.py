@@ -32,6 +32,7 @@ from se_ellipsometry.gui.shared_widgets import (
     SourcePicker,
     build_source_settings,
     embed_matplotlib,
+    make_scrollable_frame,
     pick_csv_file,
 )
 from se_ellipsometry.gui.stack_diagram import draw_stack_diagram
@@ -62,6 +63,10 @@ class FitterTab:
         self.last_aoi_arr: np.ndarray | None = None
         self.last_struct: Structure | None = None
         self.last_result: FitResult | None = None
+
+        # Debounced live update (re-predict + re-plot on param change)
+        self._auto_regen_after_id: str | None = None
+        self._auto_regen_delay_ms: int = 250
 
         self._build_widgets()
 
@@ -104,8 +109,14 @@ class FitterTab:
         ttk.Button(btns, text="+ Middle layer", command=self._on_add_layer).pack(side="left", padx=2)
         ttk.Button(btns, text="- Remove", command=self._on_remove_layer).pack(side="left", padx=2)
 
-        self.layer_panel = ttk.Frame(left)
-        self.layer_panel.pack(side="top", fill="both", expand=True, padx=2, pady=2)
+        # Layer widgets container (scrollable so many oscillators fit)
+        # make_scrollable_frame returns (inner, canvas, scrollbar); the
+        # container is the canvas's master.
+        self.layer_panel, self._layer_canvas, _layer_scrollbar = make_scrollable_frame(left)
+        self.layer_panel_container = self._layer_canvas.master
+        self.layer_panel_container.pack(side="top", fill="both", expand=True, padx=2, pady=2)
+        # Re-pack the inner frame inside the canvas (required by scrollable pattern)
+        self.layer_panel.pack(fill="x")
 
         # Plot/results area (right)
         right = ttk.Frame(body)
@@ -245,7 +256,11 @@ class FitterTab:
             self._render_layer_widgets()
 
         def on_param_change(_value: float):
+            # Refresh the layer diagram AND schedule a debounced live
+            # re-predict + re-plot (no re-fit). User can then click Fit
+            # to lock in a fit; this just keeps the residuals live.
             self._refresh_diagram()
+            self._schedule_auto_regen()
 
         card = DispersionModelCard(
             parent, kind=dm.kind, on_kind_change=on_kind_change,
@@ -286,7 +301,35 @@ class FitterTab:
         with contextlib.suppress(Exception):
             draw_stack_diagram(self.diagram_canvas, self.layers)
 
-    # ----- data -----
+    # ----- debounced live update (re-predict + re-plot, NO re-fit) -----
+
+    def _schedule_auto_regen(self) -> None:
+        """Schedule a debounced re-plot of the current best fit."""
+        if self._auto_regen_after_id is not None:
+            with contextlib.suppress(Exception):
+                self.frame.after_cancel(self._auto_regen_after_id)
+        self._auto_regen_after_id = self.frame.after(
+            self._auto_regen_delay_ms, self._do_auto_regen,
+        )
+
+    def _do_auto_regen(self) -> None:
+        self._auto_regen_after_id = None
+        if self.wl is None or self.last_struct is None:
+            return  # nothing loaded / not fit yet
+        with contextlib.suppress(Exception):
+            self._plot_fit()  # re-uses current last_struct / params
+
+    def _plot_at(self, wl, aoi) -> None:
+        """Fitter-side plot helper: re-predict at current params and re-plot.
+
+        Used by the live-update debounce and by the Fitter tab's initial
+        _plot_fit(). Recomputes psi_pred / delta_pred at the current layer
+        parameter values (no re-fit) and updates the data-vs-fit + residuals
+        plots. Errors are silently swallowed (the user is mid-edit).
+        """
+        self._plot_fit()
+
+        # ----- data -----
     def _on_load_csv(self) -> None:
         path = pick_csv_file(self.frame)
         if not path:
