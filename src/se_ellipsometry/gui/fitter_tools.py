@@ -246,7 +246,17 @@ def show_fit_epsilon_dialog(tab) -> None:
 
     win = tk.Toplevel(tab.frame)
     win.title("Fit analytic inverted ε")
+    # Default fallback geometry (used if maximize isn't supported).
     win.geometry("1100x780")
+    # Open maximized so users immediately see all three columns
+    # (oscillators / preview / results) plus the toolbar.
+    try:
+        win.state("zoomed")
+    except tk.TclError:
+        try:
+            win.wm_attributes("-zoomed", True)
+        except tk.TclError:
+            pass
 
     info = ttk.Label(
         win,

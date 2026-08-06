@@ -40,14 +40,36 @@ from se_ellipsometry.gui.stack_diagram import draw_stack_diagram
 from se_ellipsometry.optics.se_forward import forward_psi_delta
 
 
-def _parse_param_name(name: str) -> tuple[str, str, str]:
-    """'sub_Lorentz_Am' -> ('sub', 'Lorentz', 'Am')."""
+def _parse_param_name(name: str) -> tuple[str, str, int, str]:
+    """Parse a fitted-parameter name.
+
+    New format (with osc index): 'sub_Lorentz_0_Am'
+        -> ('sub', 'Lorentz', 0, 'Am')
+
+    Old format (no osc index, used when only one oscillator per kind):
+    'sub_Lorentz_Am'
+        -> ('sub', 'Lorentz', -1, 'Am')
+
+    The `-1` osc_idx is a sentinel meaning "match any oscillator of this
+    kind". Callers should fall back to the first matching dm in that case
+    (for backward compatibility with single-osc stacks).
+
+    For non-oscillator names (thicknesses) we still return 4 fields:
+    'sub_thick' -> ('sub', '', -1, 'thick').
+    """
     parts = name.split("_")
+    if len(parts) == 4:
+        layer, kind, idx_str, pname = parts
+        try:
+            return layer, kind, int(idx_str), pname
+        except ValueError:
+            return layer, kind, -1, pname
     if len(parts) == 3:
-        return parts[0], parts[1], parts[2]
+        # legacy 3-part; osc idx missing -> -1 sentinel
+        return parts[0], parts[1], -1, parts[2]
     if len(parts) == 2:
-        return parts[0], "", parts[1]
-    return name, "", ""
+        return parts[0], "", -1, parts[1]
+    return name, "", -1, ""
 
 
 def _fmt_num(v, mode="auto") -> str:
@@ -136,7 +158,21 @@ class FitterTab:
         return self._db_tree
 
     def _build_widgets(self) -> None:
-        # Left panel
+        # Layout:
+        #
+        #   self.frame
+        #   ├── left_outer  (430 px wide, fixed) -- Tools / Data / Model
+        #   └── right_outer (expand)              -- Fit + Plot + Results + Log
+        #       ├── 3 Fit   (top, fixed height)
+        #       ├── Plot    (expand; takes most vertical space)
+        #       ├── Results (fixed height; structured fit summary)
+        #       └── Log     (fixed height; scrollback)
+        #
+        # Putting Fit controls next to the plot they drive, and keeping the
+        # Results / Log panels next to the plot too, makes the workflow
+        # linear left-to-right: edit model (left) -> fit -> inspect (right).
+
+        # ---- Left column: 0 Tools / 1 Data / 2 Model ----
         left_outer = tk.Frame(self.frame, width=430, height=1)
         left_outer.pack(side="left", fill="y", padx=4, ipadx=4)
         left_outer.pack_propagate(False)
@@ -208,9 +244,13 @@ class FitterTab:
             gen_row, text="预览曲线 (Generate Curve)", command=self._generate_preview,
         ).pack(side="left", padx=2)
 
-        # ---- 3 Fit ----
-        fit_frame = ttk.LabelFrame(left, text="3 Fit", padding=4)
-        fit_frame.pack(fill="x", pady=2)
+        # ---- Right column: 3 Fit / Plot / Results / Log ----
+        right_outer = ttk.Frame(self.frame)
+        right_outer.pack(side="left", fill="both", expand=True, padx=4)
+
+        # 3 Fit (top, fixed height)
+        fit_frame = ttk.LabelFrame(right_outer, text="3 Fit", padding=4)
+        fit_frame.pack(side="top", fill="x", pady=2)
         brow2 = ttk.Frame(fit_frame)
         brow2.pack(fill="x")
         ttk.Button(brow2, text="Fit", command=self._on_fit).pack(side="left", padx=2)
@@ -229,27 +269,27 @@ class FitterTab:
             ctrl, text="Fast fit", variable=self._use_fast_var,
         ).pack(side="left", padx=6)
 
-        # ---- Results ----
-        res_frame = ttk.LabelFrame(left, text="Results", padding=4)
-        res_frame.pack(fill="both", expand=True, pady=2)
+        # Plot (expand)
+        plot_outer = ttk.Frame(right_outer)
+        plot_outer.pack(side="top", fill="both", expand=True, pady=2)
+        self.fig = Figure(figsize=(7.5, 6.5), dpi=100)
+        self.canvas, self.toolbar = embed_matplotlib(plot_outer, self.fig)
+
+        # Results (fixed height ~ 7 lines)
+        res_frame = ttk.LabelFrame(right_outer, text="Results", padding=4)
+        res_frame.pack(side="top", fill="x", pady=2)
         self.result_text = scrolledtext.ScrolledText(
             res_frame, height=7, font=("Consolas", 9),
         )
-        self.result_text.pack(fill="both", expand=True)
+        self.result_text.pack(fill="x")
 
-        # ---- Log ----
-        log_frame = ttk.LabelFrame(left, text="Log", padding=4)
-        log_frame.pack(fill="x", pady=2)
+        # Log (fixed height ~ 5 lines)
+        log_frame = ttk.LabelFrame(right_outer, text="Log", padding=4)
+        log_frame.pack(side="top", fill="x", pady=2)
         self.output_text = scrolledtext.ScrolledText(
             log_frame, height=5, font=("Consolas", 9),
         )
         self.output_text.pack(fill="x")
-
-        # ---- Right: plot ----
-        right = ttk.Frame(self.frame)
-        right.pack(side="left", fill="both", expand=True, padx=4)
-        self.fig = Figure(figsize=(7.5, 6.5), dpi=100)
-        self.canvas, self.toolbar = embed_matplotlib(right, self.fig)
 
         self._render_layer_widgets()
         self._refresh_diagram()
@@ -613,28 +653,44 @@ class FitterTab:
         self.update_results_table()
 
     def _sync_fitted_to_gui(self, result: FitResult) -> None:
-        """Push fitted Parameter values back into GUI widgets (suppress traces)."""
+        """Push fitted Parameter values back into GUI widgets.
+
+        Oscillator index awareness: when the same kind appears more than
+        once on the same layer, the param name carries an osc_idx segment
+        (e.g. 'sub_Lorentz_0_Am' vs 'sub_Lorentz_1_Am'). We must dispatch
+        by index, otherwise all matches collapse onto the first dm with
+        that kind and the fitted values overwrite each other.
+
+        For legacy names without osc_idx (osc_idx == -1 sentinel) we fall
+        back to the first matching dm -- still correct for stacks that
+        only ever have one oscillator of each kind.
+        """
         self._suppress_plot_update = True
         try:
             for _i, p in enumerate(result.param_info):
                 param = p.get("param")
                 if param is None:
                     continue
-                layer_name, kind, pname = _parse_param_name(p["name"])
+                layer_name, kind, osc_idx, pname = _parse_param_name(p["name"])
                 if kind and pname:
-                    # find layer by name
                     for _li, layer in enumerate(self.layers):
                         if layer.name != layer_name:
                             continue
-                        for dm in layer.dispersion_models:
-                            if dm.kind == kind and pname in dm.param_dict:
+                        # thickness names like 'layer1_thick'
+                        if kind == "" and pname in ("thick", "thickness"):
+                            if layer.thickness_param is not None:
+                                layer.thickness_param.value = param.value
+                                layer.thickness = param.value
+                            continue
+                        # Find the right oscillator (by kind + osc_idx)
+                        for _dm_idx, dm in enumerate(layer.dispersion_models):
+                            if dm.kind != kind:
+                                continue
+                            if osc_idx >= 0 and _dm_idx != osc_idx:
+                                continue
+                            if pname in dm.param_dict:
                                 dm.param_dict[pname].value = param.value
-                # thickness names like 'layer1_thick'
-                if pname in ("thick", "thickness") and p["name"].endswith(("_thick", "_thickness")):
-                    for _li, layer in enumerate(self.layers):
-                        if layer.name == layer_name and layer.thickness_param is not None:
-                            layer.thickness_param.value = param.value
-                            layer.thickness = param.value
+                                break  # matched; move to next param
         finally:
             self._suppress_plot_update = False
         # Re-render widgets so entries show fitted values
@@ -837,7 +893,13 @@ class FitterTab:
     # =====================================================================
 
     def update_results_table(self) -> None:
-        """Structured results text grouped by layer (bounds / 1-sigma / quality)."""
+        """Structured results text grouped by (layer, osc) (bounds / 1-sigma / quality).
+
+        Same-kind oscillators on the same layer are split into distinct
+        groups using the osc_idx from the fitted param name. A single
+        oscillator appears as 'sub  (Lorentz)'; multiple oscillators become
+        'sub  (Lorentz #0)', 'sub  (Lorentz #1)', etc.
+        """
         if self.last_result is None:
             return
         self.result_text.delete("1.0", tk.END)
@@ -851,19 +913,43 @@ class FitterTab:
         param_info = fr.param_info
         errs = fr.param_err
 
-        groups: dict[str, list] = {}
+        # Group key: (layer, kind, osc_idx). Thicknesses use kind="".
+        groups: dict[tuple[str, str, int], list] = {}
         for i, p in enumerate(param_info):
-            layer, kind, pname = _parse_param_name(p["name"])
+            layer, kind, osc_idx, pname = _parse_param_name(p["name"])
             param = p.get("param")
             err = errs[i] if errs is not None and i < len(errs) else None
-            groups.setdefault(layer, []).append((pname, kind, p["value"], param, err))
+            groups.setdefault((layer, kind, osc_idx), []).append(
+                (pname, p["value"], param, err),
+            )
 
         self.result_text.insert(tk.END, "┌─ Fit Results \n", "header")
-        for layer_name, items in groups.items():
-            kinds_in_layer = {it[1] for it in items if it[1]}
-            kind_str = f"  ({next(iter(kinds_in_layer))})" if kinds_in_layer else ""
-            self.result_text.insert(tk.END, f"  {layer_name}{kind_str}\n", "header")
-            for pname, _kind, v, param, err in items:
+        # Iterate group keys in encounter order so output is stable.
+        seen_order: list[tuple[str, str, int]] = []
+        for i, p in enumerate(param_info):
+            key = _parse_param_name(p["name"])[:3]
+            if key not in seen_order:
+                seen_order.append(key)
+        for layer_name, kind, osc_idx in seen_order:
+            items = groups[(layer_name, kind, osc_idx)]
+            if not kind:
+                # thickness row(s)
+                if len(items) == 1:
+                    header = f"  {layer_name}  (thickness)"
+                else:
+                    header = f"  {layer_name}  (thickness #{osc_idx})"
+            else:
+                # Count oscillators with this kind on this layer so we can
+                # only emit the '#N' suffix when there are multiple.
+                same_kind_count = sum(
+                    1 for (ly, k, _oi) in seen_order if ly == layer_name and k == kind
+                )
+                if same_kind_count > 1:
+                    header = f"  {layer_name}  ({kind} #{osc_idx})"
+                else:
+                    header = f"  {layer_name}  ({kind})"
+            self.result_text.insert(tk.END, header + "\n", "header")
+            for pname, v, param, err in items:
                 val_str = _fmt_num(v)
                 if param is not None and not param.vary:
                     var_str = "   (fixed)"

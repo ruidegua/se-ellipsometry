@@ -244,7 +244,10 @@ def test_collect_varying_params_bare_substrate():
     # ambient contributes 0 (no dispersion)
     assert len(var_info) == 4
     names = [n for n, _, _ in var_info]
-    assert any("Lorentz_Am" in n for n in names)
+    # Name format: '<layer>_<kind>_<osc_idx>_<pname>'; e.g. 'sub_Lorentz_0_Am'.
+    # Use 'Am' suffix (last token after '_') so the assertion is robust to
+    # both osc_idx present and absent.
+    assert any(n.split("_")[-1] == "Am" for n in names)
 
 
 def test_collect_varying_params_with_middle_layer():
