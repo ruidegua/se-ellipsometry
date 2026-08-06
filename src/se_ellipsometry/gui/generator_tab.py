@@ -456,7 +456,11 @@ class GeneratorTab:
             self._render_layer_widgets()
             self._refresh_diagram()
 
-        def on_param_change(_value: float):
+        def on_param_change(pname, value):
+            # Write the new value back into the underlying refnx.Parameter
+            # so layer_epsilon / forward_psi_delta pick it up.
+            if pname in dm.param_dict:
+                dm.param_dict[pname].value = float(value)
             # Refresh the layer diagram AND schedule a debounced auto-regen
             # (re-plot Psi/Delta, n/k, eps) so the user sees live updates.
             self._refresh_diagram()

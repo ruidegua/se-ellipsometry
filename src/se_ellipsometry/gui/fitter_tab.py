@@ -265,10 +265,11 @@ class FitterTab:
             self.layers[layer_idx].dispersion_models.pop(dm_idx)
             self._render_layer_widgets()
 
-        def on_param_change(_value: float):
-            # Refresh the layer diagram AND schedule a debounced live
-            # re-predict + re-plot (no re-fit). User can then click Fit
-            # to lock in a fit; this just keeps the residuals live.
+        def on_param_change(pname: str, value: float):
+            # Write the new value back into the underlying refnx.Parameter
+            # so that layer_epsilon / forward_psi_delta pick it up.
+            if pname in dm.param_dict:
+                dm.param_dict[pname].value = float(value)
             self._refresh_diagram()
             self._schedule_auto_regen()
 

@@ -75,7 +75,7 @@ class ParamRow(ttk.Frame):
 
         # Trace: when user changes value, notify via callback
         if on_change is not None:
-            self.val_var.trace_add("write", lambda *_: on_change(self.value()))
+            self.val_var.trace_add("write", lambda *_: on_change(name, self.value()))
 
     def value(self) -> float:
         try:
