@@ -30,6 +30,7 @@ from se_ellipsometry.fitting import FitResult, fit, fit_de
 from se_ellipsometry.gui.shared_widgets import (
     DispersionModelCard,
     SourcePicker,
+    build_source_settings,
     embed_matplotlib,
     pick_csv_file,
 )
@@ -44,14 +45,14 @@ class FitterTab:
     def __init__(self, parent: tk.Misc):
         self.frame = ttk.Frame(parent)
 
-        # Default 3-layer structure: substrate (Cauchy) + middle (Lorentz) + air
+        # Default: bare substrate (semi-inf Cauchy) + air. User can add middle layers.
         sub = layer_substrate(source="model")
         sub.dispersion_models = [DispersionModel("Cauchy")]
-        middle = Layer(name="film", source="model")
-        middle.dispersion_models = [DispersionModel("Lorentz")]
-        air = layer_air()
-        self.layers: list[Layer] = [sub, middle, air]
+        self.layers: list[Layer] = [sub, layer_air()]
         self._layer_widgets: list[dict] = []
+
+        # Cache the refractiveindex DB tree (lazy)
+        self._db_tree: dict | None = None
 
         # Data
         self.wl: np.ndarray | None = None
@@ -63,6 +64,13 @@ class FitterTab:
         self.last_result: FitResult | None = None
 
         self._build_widgets()
+
+    def _get_db_tree(self) -> dict:
+        if self._db_tree is None:
+            from se_ellipsometry.io.refractiveindex_db import scan_database
+
+            self._db_tree = scan_database() or {}
+        return self._db_tree
 
     def _build_widgets(self) -> None:
         # Top: load + fit + status
@@ -154,12 +162,25 @@ class FitterTab:
             row = ttk.Frame(frame)
             row.pack(side="top", fill="x", padx=2, pady=2)
 
-            picker = SourcePicker(row, on_change=lambda s, _idx=idx: self._on_source_change(_idx, s))
-            picker.pack(side="left", padx=2)
-            picker.var.set(layer.source)
+            # Ambient (air) is fixed: n=1, k=0. No picker.
+            if layer.is_ambient:
+                ttk.Label(row, text="RI source:").pack(side="left", padx=2)
+                ttk.Label(row, text="air (fixed)", foreground="gray").pack(side="left", padx=2)
+            else:
+                picker = SourcePicker(
+                    row, on_change=lambda s, _idx=idx: self._on_source_change(_idx, s),
+                )
+                picker.pack(side="left", padx=2)
+                picker.var.set(layer.source)
 
             ttk.Label(row, text="  t/A:").pack(side="left", padx=2)
-            if layer.thickness_param is not None:
+            if layer.thickness_param is None:
+                # Substrate or ambient: semi-inf
+                thick_var = tk.StringVar(value="inf")
+                ttk.Entry(
+                    row, textvariable=thick_var, width=8, state="disabled",
+                ).pack(side="left", padx=2)
+            else:
                 thick_var = tk.StringVar(value=f"{layer.thickness:.0f}")
                 ttk.Entry(row, textvariable=thick_var, width=8).pack(side="left", padx=2)
 
@@ -175,8 +196,6 @@ class FitterTab:
                             pass
                     return callback
                 thick_var.trace_add("write", make_thick_callback())
-            else:
-                ttk.Label(row, text="(fixed)").pack(side="left", padx=2)
 
             cards = []
             card_frame = ttk.Frame(frame)
@@ -185,15 +204,27 @@ class FitterTab:
                 card = self._build_dispersion_card(card_frame, dm, idx, dm_idx)
                 cards.append(card)
 
+            # Source-specific settings (csv path, db picker, mixed vf_B)
+            source_frame = ttk.Frame(frame)
+            source_frame.pack(side="top", fill="x", padx=2, pady=2)
+            build_source_settings(
+                source_frame, layer, idx,
+                db_tree_provider=lambda: self._get_db_tree(),
+            )
+
             if layer.source == "model":
                 ttk.Button(
                     card_frame, text="+ Dispersion",
                     command=lambda _idx=idx: self._on_add_dispersion(_idx),
                 ).pack(side="left", padx=2)
 
-            self._layer_widgets.append({
-                "frame": frame, "picker": picker, "cards": cards, "card_frame": card_frame,
-            })
+            entry = {
+                "frame": frame, "cards": cards, "card_frame": card_frame,
+                "source_frame": source_frame,
+            }
+            if not layer.is_ambient:
+                entry["picker"] = picker if not layer.is_ambient else None
+            self._layer_widgets.append(entry)
 
     def _build_dispersion_card(self, parent, dm: DispersionModel, layer_idx: int, dm_idx: int) -> DispersionModelCard:
         def on_kind_change(new_kind: str):

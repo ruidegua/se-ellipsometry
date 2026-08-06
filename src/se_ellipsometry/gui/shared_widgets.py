@@ -31,6 +31,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.figure import Figure
 
 from se_ellipsometry.core.dispersion import DISPERSION_KINDS, DISPERSION_PRESETS
+from se_ellipsometry.core.layer import Layer
 
 # ---------------------------------------------------------------------------
 # ParamRow
@@ -243,10 +244,166 @@ def pick_save_path(parent: tk.Misc, default_name: str = "out.csv") -> str | None
     return path if path else None
 
 
+# ---------------------------------------------------------------------------
+# Source-specific settings (csv / db / mixed)
+# ---------------------------------------------------------------------------
+
+
+def build_source_settings(
+    parent: ttk.Frame,
+    layer: Layer,
+    layer_idx: int,
+    db_tree_provider: Callable[[], dict] | None = None,
+) -> None:
+    """Build per-source widgets inside `parent`.
+
+    Dispatches based on layer.source:
+        model:  no extra widgets
+        csv:    file path Entry + Browse button
+        db:     shelf / book / page Comboboxes (populated from scan_database)
+        mixed:  vf_B Spinbox + helper note
+    """
+    if layer.source == "csv":
+        _build_csv_settings(parent, layer, layer_idx)
+    elif layer.source == "db":
+        _build_db_settings(parent, layer, layer_idx, db_tree_provider)
+    elif layer.source == "mixed":
+        _build_mixed_settings(parent, layer, layer_idx)
+    # model: nothing
+
+
+def _build_csv_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> None:
+    row = ttk.Frame(parent)
+    row.pack(side="top", fill="x", padx=2, pady=2)
+    ttk.Label(row, text="path:").pack(side="left", padx=2)
+    path_var = tk.StringVar(value=layer.csv_path)
+    ttk.Entry(row, textvariable=path_var, width=40).pack(
+        side="left", padx=2, fill="x", expand=True,
+    )
+
+    def on_pick():
+        p = filedialog.askopenfilename(
+            parent=parent.winfo_toplevel(),
+            title="Select n/k CSV file (wav_um, n [, k])",
+            filetypes=[("CSV files", "*.csv"), ("DAT files", "*.dat"), ("All files", "*.*")],
+        )
+        if p:
+            layer.csv_path = p
+            path_var.set(p)
+
+    def on_text(*_):
+        layer.csv_path = path_var.get()
+
+    path_var.trace_add("write", on_text)
+    ttk.Button(row, text="Browse...", command=on_pick).pack(side="left", padx=2)
+
+
+def _build_db_settings(
+    parent: ttk.Frame,
+    layer: Layer,
+    layer_idx: int,
+    db_tree_provider: Callable[[], dict] | None = None,
+) -> None:
+    from se_ellipsometry.io.refractiveindex_db import scan_database
+
+    cached: dict = {}
+
+    def provider():
+        if not cached:
+            cached.update(scan_database() or {})
+        return cached
+
+    if db_tree_provider is not None:
+        provider = db_tree_provider
+
+    shelves = sorted(provider().keys())
+
+    row = ttk.Frame(parent)
+    row.pack(side="top", fill="x", padx=2, pady=2)
+    ttk.Label(row, text="shelf:").pack(side="left", padx=2)
+    shelf_var = tk.StringVar(value=layer.db_shelf)
+    shelf_cb = ttk.Combobox(
+        row, textvariable=shelf_var, values=shelves, state="readonly", width=12,
+    )
+    shelf_cb.pack(side="left", padx=2)
+
+    row2 = ttk.Frame(parent)
+    row2.pack(side="top", fill="x", padx=2, pady=2)
+    ttk.Label(row2, text="book:").pack(side="left", padx=2)
+    book_var = tk.StringVar(value=layer.db_book)
+    book_cb = ttk.Combobox(row2, textvariable=book_var, width=20)
+    book_cb.pack(side="left", padx=2)
+
+    row3 = ttk.Frame(parent)
+    row3.pack(side="top", fill="x", padx=2, pady=2)
+    ttk.Label(row3, text="page:").pack(side="left", padx=2)
+    page_var = tk.StringVar(value=layer.db_page)
+    page_cb = ttk.Combobox(row3, textvariable=page_var, width=20)
+    page_cb.pack(side="left", padx=2)
+
+    def update_books(*_):
+        shelf = shelf_var.get()
+        books = sorted(provider().get(shelf, {}).keys())
+        book_cb["values"] = books
+        if book_var.get() not in books:
+            book_var.set(books[0] if books else "")
+        layer.db_shelf = shelf
+        update_pages()
+
+    def update_pages(*_):
+        shelf = shelf_var.get()
+        book = book_var.get()
+        pages = [(p, sub) for p, sub in provider().get(shelf, {}).get(book, [])]
+        options = [f"{p} ({sub})" for p, sub in pages]
+        page_cb["values"] = options
+        if pages:
+            first = f"{pages[0][0]} ({pages[0][1]})"
+            if page_var.get() not in options:
+                page_var.set(first)
+        layer.db_book = book
+        layer.db_page = page_var.get().split(" ")[0] if page_var.get() else ""
+
+    shelf_var.trace_add("write", update_books)
+    book_var.trace_add("write", update_pages)
+    page_var.trace_add(
+        "write",
+        lambda *_: setattr(
+            layer, "db_page", page_var.get().split(" ")[0] if page_var.get() else "",
+        ),
+    )
+    update_books()
+
+
+def _build_mixed_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> None:
+    row = ttk.Frame(parent)
+    row.pack(side="top", fill="x", padx=2, pady=2)
+    ttk.Label(row, text="vf_B:").pack(side="left", padx=2)
+    vf_var = tk.StringVar(value=f"{layer.vf_B:.3f}")
+    ttk.Spinbox(
+        row, from_=0.01, to=0.99, increment=0.01, textvariable=vf_var, width=8,
+    ).pack(side="left", padx=2)
+
+    def on_vf(*_):
+        try:
+            v = float(vf_var.get())
+            if 0 < v < 1:
+                layer.vf_B = v
+        except ValueError:
+            pass
+
+    vf_var.trace_add("write", on_vf)
+    ttk.Label(
+        row,
+        text="(sub_a, sub_b: default Cauchy 1.5; advanced editing in CLI)",
+        foreground="gray",
+    ).pack(side="left", padx=4)
+
+
 __all__ = [
     "DispersionModelCard",
     "ParamRow",
     "SourcePicker",
+    "build_source_settings",
     "embed_matplotlib",
     "pick_csv_file",
     "pick_save_path",

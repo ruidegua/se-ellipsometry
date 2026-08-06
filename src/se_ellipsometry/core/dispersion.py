@@ -148,7 +148,7 @@ def _flatten_parameters(p) -> list[Parameter]:
             out.extend(_flatten_parameters(item))
         return out
     # plain list/tuple
-    if isinstance(p, (list, tuple)):
+    if isinstance(p, list | tuple):
         for item in p:
             out.extend(_flatten_parameters(item))
         return out

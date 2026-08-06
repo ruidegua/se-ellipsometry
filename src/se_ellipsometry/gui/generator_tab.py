@@ -36,6 +36,7 @@ from se_ellipsometry.core.structure import Range, Structure
 from se_ellipsometry.gui.shared_widgets import (
     DispersionModelCard,
     SourcePicker,
+    build_source_settings,
     embed_matplotlib,
     pick_save_path,
 )
@@ -52,15 +53,16 @@ class GeneratorTab:
     def __init__(self, parent: tk.Misc):
         self.frame = ttk.Frame(parent)
 
-        # Build default 3-layer structure: substrate (Cauchy) + middle (Cauchy) + air
+        # Default: bare substrate (semi-inf Cauchy) + air. No middle film.
+        # User can add layers via "+ Middle layer" button.
         sub = layer_substrate(source="model")
         sub.dispersion_models = [DispersionModel("Cauchy")]
-        middle = Layer(name="film", source="model")
-        middle.dispersion_models = [DispersionModel("Cauchy")]
-        air = layer_air()
-        self.layers: list[Layer] = [sub, middle, air]
+        self.layers: list[Layer] = [sub, layer_air()]
         # Save the Layer objects indexed by widget for trace binding
         self._layer_widgets: list[dict] = []
+
+        # Cache the refractiveindex DB tree (lazy, only when DB picker is shown)
+        self._db_tree: dict | None = None
 
         # Wavelength range
         self.range = Range()
@@ -179,9 +181,14 @@ class GeneratorTab:
             row = ttk.Frame(frame)
             row.pack(side="top", fill="x", padx=2, pady=2)
 
-            picker = SourcePicker(row, on_change=lambda s, _idx=idx: self._on_source_change(_idx, s))
-            picker.pack(side="left", padx=2)
-            picker.var.set(layer.source)
+            # Ambient layer (air) is fixed: n=1, k=0. Show but disable the picker.
+            if layer.is_ambient:
+                ttk.Label(row, text="RI source:").pack(side="left", padx=2)
+                ttk.Label(row, text="air (fixed)", foreground="gray").pack(side="left", padx=2)
+            else:
+                picker = SourcePicker(row, on_change=lambda s, _idx=idx: self._on_source_change(_idx, s))
+                picker.pack(side="left", padx=2)
+                picker.var.set(layer.source)
 
             ttk.Label(row, text="  name:").pack(side="left", padx=2)
             name_var = tk.StringVar(value=layer.name)
@@ -189,11 +196,17 @@ class GeneratorTab:
             name_var.trace_add("write", lambda *_, _idx=idx, _v=name_var: self._on_name_change(_idx, _v.get()))
 
             ttk.Label(row, text="  t/A:").pack(side="left", padx=2)
-            thick_var = tk.StringVar(value=f"{layer.thickness:.0f}")
-            thick_entry = ttk.Entry(row, textvariable=thick_var, width=8)
-            thick_entry.pack(side="left", padx=2)
-            if layer.thickness_param is not None:
-                # Bind Return/FocusOut to update thickness_param
+            # Substrate has thickness_param=None (semi-inf). Display "inf" and disable.
+            if layer.is_substrate or layer.is_ambient or layer.thickness_param is None:
+                thick_var = tk.StringVar(value="inf")
+                thick_entry = ttk.Entry(
+                    row, textvariable=thick_var, width=8, state="disabled",
+                )
+                thick_entry.pack(side="left", padx=2)
+            else:
+                thick_var = tk.StringVar(value=f"{layer.thickness:.0f}")
+                thick_entry = ttk.Entry(row, textvariable=thick_var, width=8)
+                thick_entry.pack(side="left", padx=2)
                 def make_thick_callback(_idx=idx, _var=thick_var):
                     def callback(*_):
                         try:
@@ -214,9 +227,14 @@ class GeneratorTab:
             for dm in layer.dispersion_models:
                 card = self._build_dispersion_card(card_frame, dm, idx, dm_idx=len(cards))
                 cards.append(card)
-            if layer.source == "mixed":
-                # Sub-A / Sub-B compressed (advanced; MVP just shows vf_B)
-                ttk.Label(card_frame, text=f"mixed vf_B={layer.vf_B}").pack(side="left", padx=2)
+
+            # Source-specific settings (csv path, db picker, mixed vf_B)
+            source_frame = ttk.Frame(frame)
+            source_frame.pack(side="top", fill="x", padx=2, pady=2)
+            build_source_settings(
+                source_frame, layer, idx,
+                db_tree_provider=lambda: self._get_db_tree(),
+            )
 
             # "Add dispersion" button
             if layer.source == "model":
@@ -226,14 +244,17 @@ class GeneratorTab:
                     command=lambda _idx=idx: self._on_add_dispersion(_idx),
                 ).pack(side="left", padx=2)
 
-            self._layer_widgets.append({
+            entry = {
                 "frame": frame,
-                "picker": picker,
                 "name_var": name_var,
                 "thick_var": thick_var,
                 "cards": cards,
                 "card_frame": card_frame,
-            })
+                "source_frame": source_frame,
+            }
+            if not layer.is_ambient:
+                entry["picker"] = picker
+            self._layer_widgets.append(entry)
 
     def _build_dispersion_card(self, parent, dm: DispersionModel, layer_idx: int, dm_idx: int) -> DispersionModelCard:
         def on_kind_change(new_kind: str):
@@ -274,10 +295,38 @@ class GeneratorTab:
             if layer.source == new_source:
                 return
             layer.source = new_source
-            if new_source == "model" and not layer.dispersion_models:
-                layer.dispersion_models = [DispersionModel("Cauchy")]
+            # Initialize per-source defaults so build_ri() doesn't fail.
+            if new_source == "model":
+                if not layer.dispersion_models:
+                    layer.dispersion_models = [DispersionModel("Cauchy")]
+            elif new_source == "csv":
+                # Empty csv_path until user picks a file.
+                if not layer.csv_path:
+                    layer.csv_path = ""
+            elif new_source == "db":
+                if not layer.db_shelf:
+                    layer.db_shelf = "main"
+                if not layer.db_book:
+                    layer.db_book = ""
+                if not layer.db_page:
+                    layer.db_page = ""
+            elif new_source == "mixed":
+                # Auto-fill sub_a / sub_b with default Cauchy 1.5.
+                from se_ellipsometry.core.ema import init_mixed
+
+                if layer.sub_a is None or layer.sub_b is None:
+                    init_mixed(layer, vf_B=layer.vf_B or 0.30)
             self._render_layer_widgets()
             self._refresh_diagram()
+
+    # ----- source-specific widgets: see build_source_settings() in shared_widgets -----
+
+    def _get_db_tree(self) -> dict:
+        if self._db_tree is None:
+            from se_ellipsometry.io.refractiveindex_db import scan_database
+
+            self._db_tree = scan_database() or {}
+        return self._db_tree
 
     def _on_name_change(self, layer_idx: int, new_name: str) -> None:
         if 0 <= layer_idx < len(self.layers):

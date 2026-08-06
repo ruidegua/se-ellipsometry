@@ -31,7 +31,7 @@ def test_dispersion_kinds_match_presets():
 def test_presets_have_value_and_bounds():
     for kind, params in DISPERSION_PRESETS.items():
         for pname, (val, bounds) in params.items():
-            assert isinstance(val, (int, float)), f"{kind}.{pname} value not numeric"
+            assert isinstance(val, int | float), f"{kind}.{pname} value not numeric"
             lo, hi = bounds
             assert lo <= val <= hi, f"{kind}.{pname} value {val} out of bounds {bounds}"
 
