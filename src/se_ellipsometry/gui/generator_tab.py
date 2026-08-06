@@ -38,6 +38,7 @@ from se_ellipsometry.gui.shared_widgets import (
     SourcePicker,
     build_source_settings,
     embed_matplotlib,
+    make_scrollable_frame,
     pick_save_path,
 )
 from se_ellipsometry.gui.stack_diagram import draw_stack_diagram, render_diagram_matplotlib
@@ -70,6 +71,10 @@ class GeneratorTab:
         self.last_psi: np.ndarray | None = None
         self.last_delta: np.ndarray | None = None
         self.last_aoi: float = 70.0
+
+        # Debounced auto-regen (re-plot plots when a parameter changes)
+        self._auto_regen_after_id: str | None = None
+        self._auto_regen_delay_ms: int = 250
 
         self._build_widgets()
 
@@ -127,9 +132,12 @@ class GeneratorTab:
             side="left", padx=2
         )
 
-        # Layer widgets container (uses scrollable frame)
-        self.layer_panel = ttk.Frame(left)
-        self.layer_panel.pack(side="top", fill="both", expand=True, padx=2, pady=2)
+        # Layer widgets container (scrollable so many oscillators fit)
+        self.layer_panel, _layer_canvas, _layer_scrollbar = make_scrollable_frame(left)
+        self.layer_panel_container = _layer_canvas.master  # the wrapping ttk.Frame
+        self.layer_panel_container.pack(side="top", fill="both", expand=True, padx=2, pady=2)
+        # Keep self.layer_panel as the inner frame (where widgets are placed)
+        self.layer_panel.pack(fill="x")  # required even though container already packs
 
         # Plot area (right)
         right = ttk.Frame(middle)
@@ -165,6 +173,121 @@ class GeneratorTab:
         self.ax_eps1 = self.fig_eps.add_subplot(211)
         self.ax_eps2 = self.fig_eps.add_subplot(212, sharex=self.ax_eps1)
         self.canvas_eps, _ = embed_matplotlib(self.plot_eps_frame, self.fig_eps)
+
+    # ----- debounced auto-regen (live plot updates) -----
+
+    def _schedule_auto_regen(self) -> None:
+        """Schedule a debounced _do_auto_regen() call.
+
+        Cancels any pending regen; schedules a new one in 250 ms. This
+        keeps the GUI responsive while typing in ParamRow entries
+        (no regen per keystroke) but still gives live-ish updates.
+        """
+        if self._auto_regen_after_id is not None:
+            with contextlib.suppress(Exception):
+                self.frame.after_cancel(self._auto_regen_after_id)
+        self._auto_regen_after_id = self.frame.after(
+            self._auto_regen_delay_ms, self._do_auto_regen,
+        )
+
+    def _do_auto_regen(self) -> None:
+        """Called by the debounce timer: regenerate plots (no messagebox)."""
+        self._auto_regen_after_id = None
+        if self.last_wl is None:
+            return  # never generated yet; nothing to refresh
+        # Re-run the same logic as _on_generate but with last_wl/last_aoi
+        with contextlib.suppress(Exception):
+            self._plot_at(self.last_wl, self.last_aoi)
+
+    def _plot_at(self, wl, aoi) -> None:
+        """Plot (Psi, Delta), (n, k), (eps) for the given wl / aoi without
+        regenerating data. Skips silently on errors (e.g. invalid params
+        mid-edit). The structure is rebuilt from self.layers each time.
+        """
+        try:
+            struct = self._build_structure()
+        except ValueError:
+            return  # structure invalid (e.g. removed substrate); skip
+        try:
+            wl_out, psi, delta = generate(struct, aoi, wl)
+        except Exception:
+            return
+        # Cache so subsequent _do_auto_regen() uses these
+        self.last_wl = wl_out
+        self.last_psi = psi
+        self.last_delta = delta
+        # Psi/Delta
+        self.ax_psi.clear()
+        self.ax_delta.clear()
+        self.ax_psi.plot(wl_out, psi, 'b-')
+        self.ax_psi.set_ylabel('Psi (deg)')
+        self.ax_psi.grid(True)
+        self.ax_delta.plot(wl_out, delta, 'r-')
+        self.ax_delta.set_ylabel('Delta (deg)')
+        self.ax_delta.set_xlabel('wavelength (nm)')
+        self.ax_delta.grid(True)
+        self.fig_pd.tight_layout()
+        self.canvas_pd.draw()
+        # n, k (per layer, skip air ambient)
+        self.ax_n.clear()
+        self.ax_k.clear()
+        for layer in self.layers:
+            if layer.is_ambient:
+                continue
+            try:
+                eps1, eps2, n, k = layer_epsilon(layer, wl_out)
+                self.ax_n.plot(wl_out, np.atleast_1d(n), label=layer.name)
+                self.ax_k.plot(wl_out, np.atleast_1d(k), label=layer.name)
+            except Exception:
+                pass
+        if self.ax_n.get_legend_handles_labels()[0]:
+            self.ax_n.set_ylabel('n')
+            self.ax_n.legend(loc='best', fontsize=8)
+            self.ax_n.grid(True)
+        else:
+            self.ax_n.set_ylabel('n')
+            self.ax_n.grid(True)
+        if self.ax_k.get_legend_handles_labels()[0]:
+            self.ax_k.set_ylabel('k')
+            self.ax_k.set_xlabel('wavelength (nm)')
+            self.ax_k.legend(loc='best', fontsize=8)
+            self.ax_k.grid(True)
+        else:
+            self.ax_k.set_ylabel('k')
+            self.ax_k.set_xlabel('wavelength (nm)')
+            self.ax_k.grid(True)
+        self.fig_nk.tight_layout()
+        self.canvas_nk.draw()
+        # eps (per layer, skip air ambient)
+        self.ax_eps1.clear()
+        self.ax_eps2.clear()
+        for layer in self.layers:
+            if layer.is_ambient:
+                continue
+            try:
+                eps1, eps2, _, _ = layer_epsilon(layer, wl_out)
+                self.ax_eps1.plot(wl_out, np.atleast_1d(eps1), label=layer.name)
+                self.ax_eps2.plot(wl_out, np.atleast_1d(eps2), label=layer.name)
+            except Exception:
+                pass
+        if self.ax_eps1.get_legend_handles_labels()[0]:
+            self.ax_eps1.set_ylabel('eps1')
+            self.ax_eps1.legend(loc='best', fontsize=8)
+            self.ax_eps1.grid(True)
+        else:
+            self.ax_eps1.set_ylabel('eps1')
+            self.ax_eps1.grid(True)
+        if self.ax_eps2.get_legend_handles_labels()[0]:
+            self.ax_eps2.set_ylabel('eps2')
+            self.ax_eps2.set_xlabel('wavelength (nm)')
+            self.ax_eps2.legend(loc='best', fontsize=8)
+            self.ax_eps2.grid(True)
+        else:
+            self.ax_eps2.set_ylabel('eps2')
+            self.ax_eps2.set_xlabel('wavelength (nm)')
+            self.ax_eps2.grid(True)
+        self.fig_eps.tight_layout()
+        self.canvas_eps.draw()
 
     # ----- per-layer widgets -----
     def _render_layer_widgets(self) -> None:
@@ -278,8 +401,10 @@ class GeneratorTab:
             self._refresh_diagram()
 
         def on_param_change(_value: float):
-            # Just refresh the diagram (no auto-generate to avoid lag)
+            # Refresh the layer diagram AND schedule a debounced auto-regen
+            # (re-plot Psi/Delta, n/k, eps) so the user sees live updates.
             self._refresh_diagram()
+            self._schedule_auto_regen()
 
         card = DispersionModelCard(
             parent,
@@ -392,12 +517,12 @@ class GeneratorTab:
             messagebox.showerror("Error", "wl_min must be < wl_max")
             return
         try:
-            structure = self._build_structure()
+            self._build_structure()
         except ValueError as e:
             messagebox.showerror("Error", str(e))
             return
 
-        # Run DB range check
+        # Run DB range check (advisory only -- the build_ri path handles out-of-range)
         wl = np.linspace(wl_min, wl_max, 200)
         warnings = check_db_ranges(self.layers, wl)
         if warnings:
@@ -406,72 +531,9 @@ class GeneratorTab:
                 "\n\n".join(warnings) + "\n\nProceeding with fallback (n=1, k=0).",
             )
 
-        try:
-            wl_out, psi, delta = generate(structure, aoi, wl)
-        except Exception as e:
-            messagebox.showerror("Generate failed", str(e))
-            return
-
-        # Cache last result for export
-        self.last_wl = wl_out
-        self.last_psi = psi
-        self.last_delta = delta
+        # Cache AOI for export + live update; _plot_at does the work.
         self.last_aoi = aoi
-
-        # Plot Psi/Delta
-        self.ax_psi.clear()
-        self.ax_delta.clear()
-        self.ax_psi.plot(wl_out, psi, "b-")
-        self.ax_psi.set_ylabel("Psi (deg)")
-        self.ax_psi.grid(True)
-        self.ax_delta.plot(wl_out, delta, "r-")
-        self.ax_delta.set_ylabel("Delta (deg)")
-        self.ax_delta.set_xlabel("wavelength (nm)")
-        self.ax_delta.grid(True)
-        self.fig_pd.tight_layout()
-        self.canvas_pd.draw()
-
-        # Plot n, k for substrate + middle layers (skip air ambient)
-        self.ax_n.clear()
-        self.ax_k.clear()
-        for layer in self.layers:
-            if layer.is_ambient:
-                continue
-            try:
-                eps1, eps2, n, k = layer_epsilon(layer, wl_out)
-                self.ax_n.plot(wl_out, np.atleast_1d(n), label=layer.name)
-                self.ax_k.plot(wl_out, np.atleast_1d(k), label=layer.name)
-            except Exception:
-                pass
-        self.ax_n.set_ylabel("n")
-        self.ax_n.legend(loc="best", fontsize=8)
-        self.ax_n.grid(True)
-        self.ax_k.set_ylabel("k")
-        self.ax_k.set_xlabel("wavelength (nm)")
-        self.ax_k.grid(True)
-        self.fig_nk.tight_layout()
-        self.canvas_nk.draw()
-
-        # Plot eps for substrate + middle layers (skip air ambient)
-        self.ax_eps1.clear()
-        self.ax_eps2.clear()
-        for layer in self.layers:
-            if layer.is_ambient:
-                continue
-            try:
-                eps1, eps2, _, _ = layer_epsilon(layer, wl_out)
-                self.ax_eps1.plot(wl_out, np.atleast_1d(eps1), label=layer.name)
-                self.ax_eps2.plot(wl_out, np.atleast_1d(eps2), label=layer.name)
-            except Exception:
-                pass
-        self.ax_eps1.set_ylabel("eps1")
-        self.ax_eps1.legend(loc="best", fontsize=8)
-        self.ax_eps1.grid(True)
-        self.ax_eps2.set_ylabel("eps2")
-        self.ax_eps2.set_xlabel("wavelength (nm)")
-        self.ax_eps2.grid(True)
-        self.fig_eps.tight_layout()
-        self.canvas_eps.draw()
+        self._plot_at(wl, aoi)
 
     def _on_export_csv(self) -> None:
         if self.last_wl is None:

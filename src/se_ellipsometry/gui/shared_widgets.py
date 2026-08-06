@@ -223,6 +223,90 @@ def embed_matplotlib(parent: tk.Misc, figure: Figure) -> tuple[FigureCanvasTkAgg
 
 
 # ---------------------------------------------------------------------------
+# Scrollable frame
+# ---------------------------------------------------------------------------
+
+
+def make_scrollable_frame(
+    parent: tk.Misc,
+) -> tuple[ttk.Frame, tk.Canvas, ttk.Scrollbar]:
+    """Create a vertically-scrollable container inside parent.
+
+    Returns
+    -------
+    inner : ttk.Frame
+        Put your widgets in this frame; they will scroll when the content
+        overflows the visible area.
+    canvas : tk.Canvas
+        The underlying Canvas.
+    scrollbar : ttk.Scrollbar
+        The vertical scrollbar widget.
+
+    Implementation
+    --------------
+    Uses Canvas + inner Frame pattern: the inner Frame is create_windowed
+    inside the canvas, and <Configure> events update the scroll region so
+    the scrollbar reflects the actual content height.
+    """
+    container = ttk.Frame(parent)
+    canvas = tk.Canvas(container, highlightthickness=0)
+    scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+
+    inner = ttk.Frame(canvas)
+    inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+    def _on_inner_configure(_event):
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+    def _on_canvas_configure(event):
+        canvas.itemconfigure(inner_id, width=event.width)
+
+    inner.bind("<Configure>", _on_inner_configure)
+    canvas.bind("<Configure>", _on_canvas_configure)
+
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
+
+    # Mouse wheel scrolling (Windows / macOS / Linux)
+    def _on_mousewheel(event):
+        if event.num == 4:  # Linux scroll up
+            delta = -1
+        elif event.num == 5:  # Linux scroll down
+            delta = 1
+        else:
+            delta = -1 if event.delta > 0 else 1
+        canvas.yview_scroll(delta, "units")
+
+    def _bind_wheel(_event):
+        canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        canvas.bind_all("<Button-4>", _on_mousewheel)
+        canvas.bind_all("<Button-5>", _on_mousewheel)
+
+    def _unbind_wheel(_event):
+        canvas.unbind_all("<MouseWheel>")
+        canvas.unbind_all("<Button-4>")
+        canvas.unbind_all("<Button-5>")
+
+    canvas.bind("<Enter>", _bind_wheel)
+    canvas.bind("<Leave>", _unbind_wheel)
+
+    return inner, canvas, scrollbar
+
+
+__all__ = [
+    "DispersionModelCard",
+    "ParamRow",
+    "SourcePicker",
+    "build_source_settings",
+    "embed_matplotlib",
+    "make_scrollable_frame",
+    "pick_csv_file",
+    "pick_save_path",
+]
+
+
+# ---------------------------------------------------------------------------
 # File picker
 # ---------------------------------------------------------------------------
 
@@ -410,6 +494,7 @@ __all__ = [
     "SourcePicker",
     "build_source_settings",
     "embed_matplotlib",
+    "make_scrollable_frame",
     "pick_csv_file",
     "pick_save_path",
 ]
