@@ -13,7 +13,7 @@ and write results back (log, apply_to_substrate, last_* caches).
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, scrolledtext, ttk
 
 import numpy as np
 from matplotlib.figure import Figure
@@ -313,10 +313,54 @@ def show_fit_epsilon_dialog(tab) -> None:
     paned.add(left_pane, weight=2)
     paned.add(right_pane, weight=3)
 
-    # Oscillator list (scrollable)
+    # ----- Add-buttons + Cache rows (placed ABOVE the oscillator list) -----
+    add_row1 = ttk.Frame(left_pane)
+    add_row1.pack(fill="x", padx=4, pady=(2, 1))
+    for kind in ["Lorentz", "Drude", "Cauchy"]:
+        ttk.Button(add_row1, text=f"+ {kind}",
+                   command=lambda k=kind: add_oscillator_local(k)).pack(side="left", padx=2)
+    add_row2 = ttk.Frame(left_pane)
+    add_row2.pack(fill="x", padx=4, pady=1)
+    for kind in ["Gauss", "TaucLorentz", "Sellmeier"]:
+        ttk.Button(add_row2, text=f"+ {kind}",
+                   command=lambda k=kind: add_oscillator_local(k)).pack(side="left", padx=2)
+    cache_row = ttk.Frame(left_pane)
+    cache_row.pack(fill="x", padx=4, pady=(1, 2))
+    cache_state = {"cached": None}
+    cache_label = ttk.Label(cache_row, text="(no cache)")
+    cache_label.pack(side="left", padx=8)
+
+    def _do_cache_local():
+        cache_state["cached"] = _read_models_from_rows_local()
+        cache_label.configure(text=f"(cached {len(cache_state['cached'])} oscillators)")
+        tab.log(f"  cached {len(cache_state['cached'])} oscillators")
+
+    def _do_reset_cache_local():
+        if cache_state["cached"] is None:
+            messagebox.showinfo("No cache", "Click Cache first", parent=win)
+            return
+        for o in list(osc_rows):
+            o["widgets"]["card"].destroy()
+        osc_rows.clear()
+        for m in cache_state["cached"]:
+            add_oscillator_local(m["kind"])
+            meta = osc_rows[-1]
+            for pname, pst in meta["param_states"].items():
+                vv, vrv, bv = pst
+                if pname in m["params"]:
+                    vv.set(f"{m['params'][pname]['value']:.4g}")
+                    vrv.set(m["params"][pname]["vary"])
+                    bnd = m["params"][pname]["bounds"]
+                    bv.set(f"[{bnd[0]:.3g},{bnd[1]:.3g}]")
+        tab.log(f"  reset to {len(cache_state['cached'])} cached oscillators")
+
+    ttk.Button(cache_row, text="Cache", command=_do_cache_local).pack(side="left", padx=2)
+    ttk.Button(cache_row, text="Reset Cache", command=_do_reset_cache_local).pack(side="left", padx=2)
+
+    # Oscillator list (scrollable) -- fill remaining vertical space
     list_outer = ttk.LabelFrame(left_pane, text="Oscillators", padding=5)
     list_outer.pack(fill="both", expand=True)
-    canvas = tk.Canvas(list_outer, height=300)
+    canvas = tk.Canvas(list_outer, height=260)
     scrollbar = ttk.Scrollbar(list_outer, orient="vertical", command=canvas.yview)
     list_frame = ttk.Frame(canvas)
     canvas.configure(yscrollcommand=scrollbar.set)
@@ -532,52 +576,6 @@ def show_fit_epsilon_dialog(tab) -> None:
         _attach_traces_local(meta)
         _redraw_preview_local()
 
-    # Add buttons (2 rows: common / rest)
-    add_row1 = ttk.Frame(left_pane)
-    add_row1.pack(fill="x", padx=4, pady=2)
-    for kind in ["Lorentz", "Drude", "Cauchy"]:
-        ttk.Button(add_row1, text=f"+ {kind}",
-                   command=lambda k=kind: add_oscillator_local(k)).pack(side="left", padx=2)
-    add_row2 = ttk.Frame(left_pane)
-    add_row2.pack(fill="x", padx=4, pady=2)
-    for kind in ["Gauss", "TaucLorentz", "Sellmeier"]:
-        ttk.Button(add_row2, text=f"+ {kind}",
-                   command=lambda k=kind: add_oscillator_local(k)).pack(side="left", padx=2)
-
-    # Cache / Reset cache
-    cache_row = ttk.Frame(left_pane)
-    cache_row.pack(fill="x", padx=4, pady=2)
-    cache_state = {"cached": None}
-    cache_label = ttk.Label(cache_row, text="(no cache)")
-    cache_label.pack(side="left", padx=8)
-
-    def _do_cache_local():
-        cache_state["cached"] = _read_models_from_rows_local()
-        cache_label.configure(text=f"(cached {len(cache_state['cached'])} oscillators)")
-        tab.log(f"  cached {len(cache_state['cached'])} oscillators")
-
-    def _do_reset_cache_local():
-        if cache_state["cached"] is None:
-            messagebox.showinfo("No cache", "Click Cache first", parent=win)
-            return
-        for o in list(osc_rows):
-            o["widgets"]["card"].destroy()
-        osc_rows.clear()
-        for m in cache_state["cached"]:
-            add_oscillator_local(m["kind"])
-            meta = osc_rows[-1]
-            for pname, pst in meta["param_states"].items():
-                vv, vrv, bv = pst
-                if pname in m["params"]:
-                    vv.set(f"{m['params'][pname]['value']:.4g}")
-                    vrv.set(m["params"][pname]["vary"])
-                    bnd = m["params"][pname]["bounds"]
-                    bv.set(f"[{bnd[0]:.3g},{bnd[1]:.3g}]")
-        tab.log(f"  reset to {len(cache_state['cached'])} cached oscillators")
-
-    ttk.Button(cache_row, text="Cache", command=_do_cache_local).pack(side="left", padx=2)
-    ttk.Button(cache_row, text="Reset Cache", command=_do_reset_cache_local).pack(side="left", padx=2)
-
     # Plot frame
     plot_frame = ttk.LabelFrame(right_pane, text="Preview", padding=5)
     plot_frame.pack(fill="both", expand=True)
@@ -585,12 +583,14 @@ def show_fit_epsilon_dialog(tab) -> None:
     preview_fig_holder["fig"] = Figure(figsize=(7, 7.5), dpi=100)
     preview_fig_holder["canvas"], _ = embed_matplotlib(plot_frame, preview_fig_holder["fig"])
 
-    # Result label
-    res_var = tk.StringVar(value="Result: (click Fit)")
-    ttk.Label(
-        win, textvariable=res_var, foreground="blue",
-        font=("Consolas", 10, "bold"), justify=tk.LEFT, wraplength=1060,
-    ).pack(fill="x", padx=8, pady=4)
+    # Result box (multi-line, scrollable; gives fit + apply buttons room)
+    res_frame = ttk.LabelFrame(win, text="Fit result", padding=4)
+    res_frame.pack(fill="x", padx=8, pady=(2, 2))
+    res_text = scrolledtext.ScrolledText(
+        res_frame, height=6, font=("Consolas", 9), wrap="none",
+    )
+    res_text.pack(fill="x")
+    res_text.insert(tk.END, "Result: (click Fit)")
 
     def do_fit():
         try:
@@ -613,7 +613,10 @@ def show_fit_epsilon_dialog(tab) -> None:
             for pr in result["params"]:
                 err_s = f"+/- {pr['err']:.3g}" if pr["err"] is not None else "(fixed)"
                 lines_out.append(f"  {pr['name']:<14s} = {pr['value']:.6g}  {err_s}")
-            res_var.set("\n".join(lines_out))
+            res_text.configure(state="normal")
+            res_text.delete("1.0", tk.END)
+            res_text.insert(tk.END, "\n".join(lines_out))
+            res_text.configure(state="disabled")
             tab.last_eps_fit = result
             tab.log(f"  eps analytic fit (target={target}): chi2_red={result['chi2_red']:.4e}")
 
@@ -717,12 +720,15 @@ def show_fit_epsilon_dialog(tab) -> None:
         )
 
     btns = ttk.Frame(win)
-    btns.pack(fill="x", padx=8, pady=4)
+    btns.pack(fill="x", padx=8, pady=6)
     ttk.Button(btns, text="Fit", command=do_fit).pack(side="left", padx=4)
     ttk.Button(btns, text="Apply to substrate (initial guess)", command=apply_to_substrate).pack(
         side="left", padx=4,
     )
     ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=4)
+    # Keep a ref so tests can poke the dialog
+    win._res_text = res_text
+    win._osc_rows = osc_rows
 
     # Start with one Lorentz oscillator
     add_oscillator_local("Lorentz")
