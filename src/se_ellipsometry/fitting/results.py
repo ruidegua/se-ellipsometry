@@ -21,6 +21,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 
 # TODO[Phase 4]: copy from SE_GUIFit_v0.9.8.py:1113-1270.
 @dataclass
@@ -38,12 +40,27 @@ class FitResult:  # pragma: no cover - stub
     nfev: int
     status: int
     message: str
+    chi2_red: float = 0.0
     layer_groups: list[dict] = field(default_factory=list)
     verdict: str = ""  # "GOOD" / "OK" / "WARN" -- color hint for GUI
 
-    def summary(self) -> str:  # pragma: no cover - stub
+    def summary(self) -> str:
         """Return a multi-line, human-readable summary."""
-        raise NotImplementedError("Phase 4: extract from SE_GUIFit_v0.9.8.py")
+        lines = [
+            "=== Fit Result ===",
+            f"Verdict: {self.verdict}",
+            f"RMSE Psi:   {self.rmse_psi:.4e} deg",
+            f"RMSE Delta: {self.rmse_delta:.4e} deg",
+            f"chi2_red:   {self.chi2_red:.4e}",
+            f"Nfev: {self.nfev}, Nvary: {self.n_vary}, Ndata: {self.n_data}",
+            f"Status: {self.status} - {self.message}",
+            "Parameters:",
+        ]
+        for p in self.param_info:
+            name = p.get("name", "?")
+            val = p.get("value", float("nan"))
+            lines.append(f"  {name:>20s} = {val:.6g}")
+        return "\n".join(lines)
 
 
 # TODO[Phase 4]: extract from SE_GUIFit_v0.9.8.py:155-179.
@@ -64,9 +81,23 @@ def _parse_param_name(name: str) -> tuple[int, int, str]:  # pragma: no cover - 
 
 
 # TODO[Phase 4]: extract from SE_GUIFit_v0.9.8.py:201-214.
-def _compute_param_std(result) -> list[float]:  # pragma: no cover - stub
-    """1-sigma from J^T J."""
-    raise NotImplementedError
+def _compute_param_std(result) -> list[float] | None:
+    """1-sigma from J^T J (linear approximation).
+
+    Returns a list of standard deviations (length = n_params), or None
+    if the Jacobian is degenerate / singular.
+    """
+    try:
+        J = np.atleast_2d(result.jac)
+        if J.shape[0] == 0 or J.shape[1] == 0:
+            return None
+        JTJ = J.T @ J
+        cov = np.linalg.inv(JTJ)
+        diag = np.diag(cov)
+        diag = np.where(diag > 0, diag, np.nan)
+        return np.sqrt(diag)
+    except (np.linalg.LinAlgError, AttributeError):
+        return None
 
 
 # TODO[Phase 4]: new -- pure string builder (separated from GUI treeview logic).

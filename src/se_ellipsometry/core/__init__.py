@@ -1,19 +1,4 @@
-"""core -- layer / dispersion / structure / EMA primitives.
-
-Re-exports after Phase 1:
-
-    from se_ellipsometry.core import (
-        # dispersion.py
-        Drude, CombinedDispersion, possibly_create, build_dispersion,
-        DISPERSION_PRESETS, DISPERSION_KINDS,
-        # layer.py
-        Layer, DispersionModel,
-        layer_air, layer_csv, layer_model, layer_substrate,
-        # ema.py
-        EMA_METHODS, init_mixed, build_mixed_slab,
-        compute_nk_mixed, make_mixed_layer,
-    )
-"""
+"""core -- layer / dispersion / structure / EMA primitives."""
 
 from se_ellipsometry.core.dispersion import (
     DISPERSION_KINDS,
@@ -39,22 +24,28 @@ from se_ellipsometry.core.layer import (
     layer_model,
     layer_substrate,
 )
+from se_ellipsometry.core.structure import (
+    Range,
+    Structure,
+    energy_to_wavelength,
+    wavelength_to_energy,
+)
 
 __all__ = [
     "DISPERSION_KINDS",
     "DISPERSION_PRESETS",
-    # ema
     "EMA_METHODS",
-    # dispersion
     "CombinedDispersion",
-    # layer
     "DispersionModel",
     "Drude",
     "Layer",
+    "Range",
+    "Structure",
     "build_dispersion",
     "build_mixed_slab",
     "compute_nk_mixed",
     "default_params_for",
+    "energy_to_wavelength",
     "init_mixed",
     "layer_air",
     "layer_csv",
@@ -62,4 +53,5 @@ __all__ = [
     "layer_substrate",
     "make_mixed_layer",
     "possibly_create",
+    "wavelength_to_energy",
 ]

@@ -16,6 +16,7 @@ from se_ellipsometry.optics.se_epsilon import (
     model_epsilon,
     stack_overall_epsilon,
 )
+from se_ellipsometry.optics.se_forward import forward_psi_delta, generate
 from se_ellipsometry.optics.se_inversion import (
     detect_delta_convention,
     epsilon_to_nk,
@@ -40,6 +41,9 @@ __all__ = [
     "fit_models_to_epsilon1",
     "fit_models_to_epsilon2",
     "fit_models_to_epsilon_both",
+    # forward
+    "forward_psi_delta",
+    "generate",
     "invert_dataframe",
     "invert_single",
     "layer_epsilon",
