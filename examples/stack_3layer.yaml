@@ -1,0 +1,20 @@
+# Example YAML stack: air | SiO2(200A) | Si
+layers:
+  - name: Si
+    is_substrate: true
+    source: model
+    kind: Cauchy
+    params:
+      A: 3.5
+      B: 0.0
+      C: 0.0
+  - name: SiO2
+    source: model
+    kind: Cauchy
+    thickness_ang: 200.0
+    params:
+      A: 1.46
+      B: 0.0
+      C: 0.0
+  - name: air
+    is_ambient: true

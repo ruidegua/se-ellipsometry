@@ -218,6 +218,7 @@ def fit(
     n_starts: int = 5,
     max_nfev: int = 300,
     fast: bool = True,
+    aoi: np.ndarray | float | None = None,
 ) -> FitResult:
     """Fit Psi/Delta data to a stack.
 
@@ -228,6 +229,7 @@ def fit(
     wavelength_nm : ndarray, shape (N,)
     psi_meas, delta_meas : ndarray, shape (N,)
     aoi_deg : ndarray or float
+        Angle of incidence. May also be passed as `aoi=` keyword.
     n_starts, max_nfev, fast : see module docstring.
 
     Returns
@@ -238,6 +240,10 @@ def fit(
     var_info = collect_varying_params(structure)
     if not var_info:
         raise ValueError("No varying parameters in the structure")
+
+    # Allow `aoi=` keyword as an alias for `aoi_deg=`
+    if aoi is not None:
+        aoi_deg = aoi
 
     # Initial guess from current Parameter values
     x0 = np.array([p.value for _, p, _ in var_info], dtype=float)
@@ -316,11 +322,16 @@ def fit_de(
     maxiter: int = 200,
     popsize: int = 15,
     seed: int = 42,
+    aoi: np.ndarray | float | None = None,
 ) -> FitResult:
     """Differential evolution global search (fallback for hard landscapes)."""
     var_info = collect_varying_params(structure)
     if not var_info:
         raise ValueError("No varying parameters in the structure")
+
+    # Allow `aoi=` keyword as an alias for `aoi_deg=`
+    if aoi is not None:
+        aoi_deg = aoi
 
     lb = np.array([_b_lo(p) for _, p, _ in var_info], dtype=float)
     ub = np.array([_b_hi(p) for _, p, _ in var_info], dtype=float)

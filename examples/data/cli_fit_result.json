@@ -1,0 +1,38 @@
+{
+  "verdict": "GOOD",
+  "rmse_psi": 0.008795192545110292,
+  "rmse_delta": 0.010144840703022488,
+  "chi2_red": 9.104707312892197e-05,
+  "n_data": 400,
+  "n_vary": 4,
+  "dof": 396,
+  "nfev": 15,
+  "status": 4,
+  "method": "lsq",
+  "n_starts": 3,
+  "max_nfev": 300,
+  "param_info": [
+    {
+      "name": "Lorentz_sub_Lorentz_Am",
+      "value": 7.999881310852209
+    },
+    {
+      "name": "Lorentz_sub_Lorentz_Br",
+      "value": 0.39999721864022675
+    },
+    {
+      "name": "Lorentz_sub_Lorentz_En",
+      "value": 2.499991457778463
+    },
+    {
+      "name": "Lorentz_sub_Lorentz_Einf",
+      "value": 1.5000277237849091
+    }
+  ],
+  "param_err": [
+    0.023652962706630382,
+    0.0016730595288016565,
+    0.0012429424628728246,
+    0.01594742409425669
+  ]
+}

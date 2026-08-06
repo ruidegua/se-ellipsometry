@@ -57,6 +57,7 @@ def tk_root():
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_ParamRow_roundtrip(tk_root):
     from se_ellipsometry.gui.shared_widgets import ParamRow
 
@@ -70,6 +71,7 @@ def test_ParamRow_roundtrip(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_SourcePicker_default(tk_root):
     from se_ellipsometry.gui.shared_widgets import SourcePicker
 
@@ -80,6 +82,7 @@ def test_SourcePicker_default(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_DispersionModelCard_creates_param_rows(tk_root):
     from se_ellipsometry.gui.shared_widgets import DispersionModelCard
 
@@ -96,6 +99,7 @@ def test_DispersionModelCard_creates_param_rows(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_DispersionModelCard_set_kind_rerenders(tk_root):
     from se_ellipsometry.gui.shared_widgets import DispersionModelCard
 
@@ -116,6 +120,7 @@ def test_DispersionModelCard_set_kind_rerenders(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_draw_stack_diagram_runs_without_error(tk_root):
     from se_ellipsometry.gui.stack_diagram import draw_stack_diagram
 
@@ -130,6 +135,7 @@ def test_draw_stack_diagram_runs_without_error(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_render_diagram_matplotlib_produces_png(tk_root):
     from se_ellipsometry.gui.stack_diagram import render_diagram_matplotlib
 
@@ -150,6 +156,7 @@ def test_render_diagram_matplotlib_produces_png(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_generator_tab_constructs(tk_root):
     from se_ellipsometry.gui.generator_tab import GeneratorTab
 
@@ -161,6 +168,7 @@ def test_generator_tab_constructs(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_generator_tab_add_remove_layer(tk_root):
     from se_ellipsometry.gui.generator_tab import GeneratorTab
 
@@ -173,6 +181,7 @@ def test_generator_tab_add_remove_layer(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_generator_tab_generate_produces_data(tk_root):
     from se_ellipsometry.gui.generator_tab import GeneratorTab
 
@@ -188,6 +197,7 @@ def test_generator_tab_generate_produces_data(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_generator_tab_export_csv(tk_root, monkeypatch):
     from se_ellipsometry.gui.generator_tab import GeneratorTab
 
@@ -221,6 +231,7 @@ def test_generator_tab_export_csv(tk_root, monkeypatch):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_fitter_tab_constructs(tk_root):
     from se_ellipsometry.gui.fitter_tab import FitterTab
 
@@ -231,6 +242,7 @@ def test_fitter_tab_constructs(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_fitter_tab_load_synthetic_csv_and_fit(tk_root, monkeypatch):
     """Load generated synthetic data, fit, verify RMSE < 0.5 deg."""
     from se_ellipsometry.gui.fitter_tab import FitterTab
@@ -278,6 +290,7 @@ def test_fitter_tab_load_synthetic_csv_and_fit(tk_root, monkeypatch):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_fitter_tab_fit_runs_bare_substrate(tk_root, monkeypatch):
     """Use the same pure-Python fit() to verify the FitterTab's
     structure-creation logic actually produces a Structure the optimizer
@@ -300,6 +313,7 @@ def test_fitter_tab_fit_runs_bare_substrate(tk_root, monkeypatch):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_app_constructs_notebook(tk_root):
     from se_ellipsometry.gui.app import App
 
@@ -312,6 +326,7 @@ def test_app_constructs_notebook(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_cli_launch_gui_is_callable(tk_root):
     """The _launch_gui helper should be importable and callable."""
     from se_ellipsometry.cli.__main__ import _launch_gui
@@ -327,6 +342,7 @@ def test_cli_launch_gui_is_callable(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.slow
 def test_end_to_end_generate_to_fit(tk_root, monkeypatch):
     """Full GUI-level integration: Generate tab produces data, FitterTab loads it."""
     from se_ellipsometry.gui.fitter_tab import FitterTab

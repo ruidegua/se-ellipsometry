@@ -1,0 +1,14 @@
+# Example YAML stack: bare Lorentz substrate + air
+# Used by examples/fit_lorentz_substrate.py
+layers:
+  - name: Lorentz_sub
+    is_substrate: true
+    source: model
+    kind: Lorentz
+    params:
+      Am: 5.0
+      Br: 0.25
+      En: 2.0
+      Einf: 1.0
+  - name: air
+    is_ambient: true
