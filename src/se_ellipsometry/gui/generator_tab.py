@@ -72,9 +72,14 @@ class GeneratorTab:
         self.last_delta: np.ndarray | None = None
         self.last_aoi: float = 70.0
 
+        # X-axis unit for plots: 'wavelength' (nm) or 'energy' (eV)
+        self.x_unit_var = tk.StringVar(value='wavelength')
+        # Cache the energy array so toggling unit doesn't re-compute
+        self._last_energy = None
+
         # Debounced auto-regen (re-plot plots when a parameter changes)
-        self._auto_regen_after_id: str | None = None
-        self._auto_regen_delay_ms: int = 250
+        self._auto_regen_after_id = None
+        self._auto_regen_delay_ms = 250
 
         self._build_widgets()
 
@@ -143,6 +148,18 @@ class GeneratorTab:
         # Plot area (right)
         right = ttk.Frame(middle)
         right.pack(side="left", fill="both", expand=True, padx=4)
+        # X-axis unit toggle bar (above plot tabs)
+        xbar = ttk.Frame(right)
+        xbar.pack(side="top", fill="x", padx=2, pady=2)
+        ttk.Label(xbar, text="X axis:").pack(side="left", padx=2)
+        ttk.Radiobutton(
+            xbar, text="wavelength (nm)", variable=self.x_unit_var,
+            value="wavelength", command=self._on_x_unit_change,
+        ).pack(side="left", padx=2)
+        ttk.Radiobutton(
+            xbar, text="energy (eV)", variable=self.x_unit_var,
+            value="energy", command=self._on_x_unit_change,
+        ).pack(side="left", padx=2)
         self.plot_tabs = ttk.Notebook(right)
         self.plot_tabs.pack(fill="both", expand=True)
         self._init_plot_tabs()
@@ -158,6 +175,7 @@ class GeneratorTab:
         self.ax_psi = self.fig_pd.add_subplot(211)
         self.ax_delta = self.fig_pd.add_subplot(212, sharex=self.ax_psi)
         self.canvas_pd, _ = embed_matplotlib(self.plot_pd_frame, self.fig_pd)
+
 
         # Plot 2: n, k
         self.plot_nk_frame = ttk.Frame(self.plot_tabs)
@@ -200,6 +218,29 @@ class GeneratorTab:
         with contextlib.suppress(Exception):
             self._plot_at(self.last_wl, self.last_aoi)
 
+    # ----- x-axis unit helpers -----
+
+    def _x_axis(self) -> tuple:
+        """Return (x_array, xlabel) for the current plot-unit setting.
+
+        Uses the cached self.last_wl (nm) and self._last_energy (eV).
+        When self.last_wl is None, returns empty arrays + a placeholder label
+        (no plot will be drawn in that state).
+        """
+        import numpy as _np
+        if self.last_wl is None:
+            return _np.array([]), ""
+        if self.x_unit_var.get() == "energy":
+            return self._last_energy, "energy (eV)"
+        return self.last_wl, "wavelength (nm)"
+
+    def _on_x_unit_change(self) -> None:
+        """Called when the user toggles wavelength/energy radio buttons."""
+        if self.last_wl is None:
+            return  # no data yet; nothing to redraw
+        with contextlib.suppress(Exception):
+            self._plot_at(self.last_wl, self.last_aoi)
+
     def _plot_at(self, wl, aoi) -> None:
         """Plot (Psi, Delta), (n, k), (eps) for the given wl / aoi without
         regenerating data. Skips silently on errors (e.g. invalid params
@@ -215,17 +256,20 @@ class GeneratorTab:
             return
         # Cache so subsequent _do_auto_regen() uses these
         self.last_wl = wl_out
+        self._last_energy = 1240.0 / wl_out  # mirror cache for x-axis toggle
         self.last_psi = psi
         self.last_delta = delta
+        # Pick x values per current unit
+        x, xlabel = self._x_axis()
         # Psi/Delta
         self.ax_psi.clear()
         self.ax_delta.clear()
-        self.ax_psi.plot(wl_out, psi, 'b-')
+        self.ax_psi.plot(x, psi, 'b-')
         self.ax_psi.set_ylabel('Psi (deg)')
         self.ax_psi.grid(True)
-        self.ax_delta.plot(wl_out, delta, 'r-')
+        self.ax_delta.plot(x, delta, 'r-')
         self.ax_delta.set_ylabel('Delta (deg)')
-        self.ax_delta.set_xlabel('wavelength (nm)')
+        self.ax_delta.set_xlabel(xlabel)
         self.ax_delta.grid(True)
         self.fig_pd.tight_layout()
         self.canvas_pd.draw()

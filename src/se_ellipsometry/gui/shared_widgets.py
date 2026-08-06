@@ -63,10 +63,11 @@ class ParamRow(ttk.Frame):
         self.ub_var = tk.StringVar(value=f"{bounds[1]:.6g}")
         self.vary_var = tk.BooleanVar(value=bool(vary))
 
-        # Layout
-        w_val = 9 if compact else 11
-        w_bnd = 7 if compact else 9
-        ttk.Label(self, text=name, width=8).grid(row=0, column=0, sticky="w", padx=2)
+        # Layout -- wider value/lb/ub so values like '0.012345'
+        # don't get truncated. Name column is 5-6 chars (Am, Br, En, ...).
+        w_val = 11 if compact else 13
+        w_bnd = 9 if compact else 11
+        ttk.Label(self, text=name, width=6).grid(row=0, column=0, sticky="w", padx=2)
         ttk.Entry(self, textvariable=self.val_var, width=w_val).grid(row=0, column=1, padx=2)
         ttk.Entry(self, textvariable=self.lb_var, width=w_bnd).grid(row=0, column=2, padx=2)
         ttk.Entry(self, textvariable=self.ub_var, width=w_bnd).grid(row=0, column=3, padx=2)
