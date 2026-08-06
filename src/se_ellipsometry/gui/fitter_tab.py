@@ -277,6 +277,10 @@ class FitterTab:
             parent, kind=dm.kind, on_kind_change=on_kind_change,
             on_remove=on_remove, on_param_change=on_param_change,
         )
+        # Sync widget values to current dm.param_dict (see generator_tab)
+        for pname, param in dm.param_dict.items():
+            if pname in card._param_rows:
+                card._param_rows[pname].val_var.set(f"{param.value:.6g}")
         card.pack(side="top", fill="x", padx=2, pady=2)
         return card
 

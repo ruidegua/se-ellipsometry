@@ -473,6 +473,16 @@ class GeneratorTab:
             on_remove=on_remove,
             on_param_change=on_param_change,
         )
+        # Sync widget values to the current dm.param_dict values. Without
+        # this, re-rendering after +Dispersion or on_kind_change shows
+        # the DISPERSION_PRESETS defaults in the Entry widgets, even
+        # though dm.param_dict holds the real (user-modified) values.
+        # set_values uses the v0.4.1 _syncing_to_gui flag, but here we
+        # set values DIRECTLY on each ParamRow (bypassing the trace)
+        # to avoid the on_param_change callback writing back to dm.
+        for pname, param in dm.param_dict.items():
+            if pname in card._param_rows:
+                card._param_rows[pname].val_var.set(f"{param.value:.6g}")
         card.pack(side="top", fill="x", padx=2, pady=2)
         return card
 
