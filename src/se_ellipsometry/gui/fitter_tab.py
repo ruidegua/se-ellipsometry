@@ -85,9 +85,11 @@ class FitterTab:
         ttk.Button(top, text="Load CSV", command=self._on_load_csv).grid(row=0, column=0, padx=2)
         ttk.Button(top, text="Fit", command=self._on_fit).grid(row=0, column=1, padx=2)
         ttk.Button(top, text="Fit (DE)", command=self._on_fit_de).grid(row=0, column=2, padx=2)
+        ttk.Button(top, text="Invert Psi,Delta", command=self._on_invert_to_nk).grid(row=0, column=3, padx=2)
+        ttk.Button(top, text="Fit epsilon", command=self._on_fit_epsilon_analytic).grid(row=0, column=4, padx=2)
         self.status_var = tk.StringVar(value="No data")
         ttk.Label(top, textvariable=self.status_var, foreground="blue").grid(
-            row=0, column=3, padx=8, sticky="w"
+            row=0, column=5, padx=8, sticky="w"
         )
 
         # Body: layer panel (left) + plot area (right)
@@ -348,7 +350,187 @@ class FitterTab:
         """
         self._plot_fit()
 
-        # ----- data -----
+        # ----- invert + epsilon-fit tools (ported from legacy SE_GUIFit) -----
+
+    def _require_data(self) -> bool:
+        """Return True if data is loaded; else warn + return False."""
+        if self.wl is None or self.psi_meas is None or self.delta_meas is None:
+            messagebox.showwarning("No data", "Load CSV first")
+            return False
+        return True
+
+    def _on_invert_to_nk(self) -> None:
+        """(v0.6 legacy) Invert Psi,Delta -> n,k,eps1,eps2.
+
+        Detects the Delta sign convention, inverts the bare-substrate
+        spectrum, and shows a table of (n, k, eps1, eps2) + peak eps2.
+        """
+        if not self._require_data():
+            return
+        from se_ellipsometry.optics.se_inversion import (
+            detect_delta_convention,
+            invert_dataframe,
+        )
+        try:
+            info = detect_delta_convention(self.psi_meas, self.delta_meas)
+            delta_use = info["suggested_delta"] if not info["sign_correct"] else self.delta_meas
+            df = invert_dataframe(
+                self.psi_meas, delta_use, self.aoi,
+                wavelength_nm=self.wl,
+            )
+        except Exception as e:
+            messagebox.showerror("Invert failed", str(e))
+            return
+        self._last_inverted_df = df
+        # Show a summary + table dialog
+        win = tk.Toplevel(self.frame)
+        win.title("Inverted n, k, eps")
+        win.geometry("640x480")
+        # Table
+        from tkinter import ttk as _ttk
+        tree = _ttk.Treeview(
+            win, columns=("wl", "n", "k", "eps1", "eps2"), show="headings", height=16,
+        )
+        for col, w in [("wl", 90), ("n", 90), ("k", 90), ("eps1", 100), ("eps2", 100)]:
+            tree.heading(col, text=col)
+            tree.column(col, width=w)
+        # Show first 200 rows (or all if fewer)
+        step = max(1, len(df) // 200)
+        for i in range(0, len(df), step):
+            r = df.iloc[i]
+            tree.insert(
+                "", "end",
+                values=(
+                    f"{r['wavelength_nm']:.1f}", f"{r['n']:.4f}", f"{r['k']:.4f}",
+                    f"{r['eps1']:.3f}", f"{r['eps2']:.3f}",
+                ),
+            )
+        tree.pack(side="top", fill="both", expand=True, padx=4, pady=4)
+        # Footer with peak info
+        i_max = int(df["eps2"].idxmax())
+        peak_wl = df.loc[i_max, "wavelength_nm"]
+        peak_eps2 = df.loc[i_max, "eps2"]
+        ttk.Label(
+            win,
+            text=(
+                f"n range [{df['n'].min():.3f}, {df['n'].max():.3f}], "
+                f"k max {df['k'].max():.3f}, "
+                f"eps2 peak {peak_eps2:.3f} at {peak_wl:.1f} nm "
+                f"({1240.0 / peak_wl:.3f} eV)\n"
+                f"Delta sign: {'auto-corrected' if not info['sign_correct'] else 'OK'}"
+            ),
+        ).pack(side="top", fill="x", padx=4, pady=2)
+        # Export button
+        def _export():
+            from se_ellipsometry.gui.shared_widgets import pick_save_path
+            path = pick_save_path(win, default_name="inverted_nk.csv")
+            if not path:
+                return
+            try:
+                df.to_csv(path, index=False)
+                messagebox.showinfo("Exported", f"Saved to {path}")
+            except Exception as e:
+                messagebox.showerror("Export failed", str(e))
+        ttk.Button(win, text="Export CSV", command=_export).pack(side="bottom", padx=4, pady=4)
+        self.status_var.set(
+            f"Inverted {len(df)} pts: n [{df['n'].min():.3f}, {df['n'].max():.3f}], "
+            f"eps2 peak {peak_eps2:.3f} at {1240.0 / peak_wl:.3f} eV"
+        )
+
+    def _on_fit_epsilon_analytic(self) -> None:
+        """(v0.9.2 legacy) Fit oscillator models to inverted epsilon.
+
+        Workflow: require data -> invert to (n,k) -> compute eps1/eps2 ->
+        open a dialog to choose target (eps2/eps1/both) + oscillator count
+        and kind -> run fit_models_to_epsilon* -> show results.
+        """
+        if not self._require_data():
+            return
+        # 1. Invert (unless we already have the inverted DataFrame)
+        df = getattr(self, "_last_inverted_df", None)
+        if df is None:
+            from se_ellipsometry.optics.se_inversion import (
+                detect_delta_convention,
+                invert_dataframe,
+            )
+            try:
+                info = detect_delta_convention(self.psi_meas, self.delta_meas)
+                delta_use = info["suggested_delta"] if not info["sign_correct"] else self.delta_meas
+                df = invert_dataframe(
+                    self.psi_meas, delta_use, self.aoi, wavelength_nm=self.wl,
+                )
+                self._last_inverted_df = df
+            except Exception as e:
+                messagebox.showerror("Invert failed", str(e))
+                return
+
+        # 2. Dialog: target + oscillators
+        win = tk.Toplevel(self.frame)
+        win.title("Fit analytic inverted epsilon")
+        win.geometry("420x260")
+        ttk.Label(win, text="Fit target:").pack(anchor="w", padx=8, pady=(8, 0))
+        target_var = tk.StringVar(value="eps2")
+        for text, val in [("eps2", "eps2"), ("eps1", "eps1"), ("joint eps1+eps2", "both")]:
+            ttk.Radiobutton(win, text=text, variable=target_var, value=val).pack(anchor="w", padx=16)
+
+        ttk.Label(win, text="Number of oscillators:").pack(anchor="w", padx=8, pady=(8, 0))
+        n_osc_var = tk.StringVar(value="1")
+        ttk.Spinbox(win, from_=1, to=5, textvariable=n_osc_var, width=5).pack(anchor="w", padx=16)
+
+        ttk.Label(win, text="Oscillator kind:").pack(anchor="w", padx=8, pady=(8, 0))
+        kind_var = tk.StringVar(value="Lorentz")
+        ttk.Combobox(
+            win, textvariable=kind_var,
+            values=["Lorentz", "Gauss", "TaucLorentz"], state="readonly", width=12,
+        ).pack(anchor="w", padx=16)
+
+        err_var = tk.StringVar()
+        ttk.Label(win, textvariable=err_var, foreground="red").pack(anchor="w", padx=8, pady=2)
+
+        def _run():
+            from se_ellipsometry.optics.se_epsilon import (
+                fit_models_to_epsilon,
+                fit_models_to_epsilon_both,
+            )
+            target = target_var.get()
+            kind = kind_var.get()
+            n_osc = max(1, int(float(n_osc_var.get())))
+            wl_arr = df["wavelength_nm"].to_numpy()
+            eps2 = df["eps2"].to_numpy()
+            eps1 = df["eps1"].to_numpy()
+            models = [{"kind": kind} for _ in range(n_osc)]
+            try:
+                if target == "both":
+                    res = fit_models_to_epsilon_both(wl_arr, eps1, eps2, models=models)
+                else:
+                    data = eps2 if target == "eps2" else eps1
+                    res = fit_models_to_epsilon(
+                        wl_arr, eps2_data=data if target == "eps2" else None,
+                        eps1_data=data if target == "eps1" else None,
+                        models=models, target=target,
+                    )
+            except Exception as e:
+                err_var.set(f"Fit failed: {e}")
+                return
+            # Summarize
+            opt = res.get("result")
+            len(opt.x) if opt is not None else 0
+            cost = float(opt.cost) if opt is not None else float("nan")
+            win.destroy()
+            self.status_var.set(
+                f"Epsilon fit ({target}, {n_osc}x{kind}): nfev={opt.nfev}, cost={cost:.4e}"
+            )
+            messagebox.showinfo(
+                "Epsilon fit",
+                f"Fit {n_osc}x{kind} to inverted {target} done.\n"
+                f"  cost = {cost:.4e}\n"
+                f"  nfev = {opt.nfev if opt is not None else 'N/A'}\n"
+                f"  params = {res.get('param_results', [])}"
+            )
+
+        ttk.Button(win, text="Run fit", command=_run).pack(pady=8)
+
+    # ----- data -----
     def _on_load_csv(self) -> None:
         path = pick_csv_file(self.frame)
         if not path:

@@ -20,6 +20,7 @@ Render conventions:
 
 from __future__ import annotations
 
+import contextlib
 import tkinter as tk
 from typing import TYPE_CHECKING
 
@@ -141,21 +142,44 @@ def draw_stack_diagram(canvas: tk.Canvas, layers: list[Layer]) -> None:
             )
         y += layer_h
 
-    # Top: incoming light arrow
+    # Top: incoming light arrow (oblique incidence, 45 deg from vertical).
+    # Read AOI from the topmost layer parameter (default 70 deg).
+    # tk Canvas arrows are vertical; emulate oblique by drawing
+    # a short diagonal line and a vertical stem so the result
+    # visually reads as 'light at an angle'.
+    cx = side_pad + avail_w / 2
+    _aoi_deg = 70.0  # default if no topbar info
+    with contextlib.suppress(Exception):
+        # If a topbar exists, use its AOI (set by GeneratorTab / FitterTab)
+        _aoi_deg = float(canvas.master.master.master.aoi_var.get())
+    import math
+    # Theta is measured from the substrate normal. The arrow points
+    # down into the stack. dx = sin(theta) * length, dy = cos(theta) * length.
+    _aoi_rad = math.radians(_aoi_deg)
+    _length = 18.0
+    _dx = math.sin(_aoi_rad) * _length
+    _dy = math.cos(_aoi_rad) * _length
+    # Vertical stem from above the canvas down to where the
+    # diagonal 'rays' enter the stack, then the diagonal arrow
+    # travels that final segment at the chosen angle.
+    stem_top_y = top_pad - 18
+    cx - _dx * 0.5  # entry point is half-way through
+    entry_y = top_pad - 4
+    canvas.create_line(cx, stem_top_y, cx, entry_y, fill='red', width=2)
     canvas.create_line(
-        side_pad + avail_w / 2, top_pad - 12,
-        side_pad + avail_w / 2, top_pad - 2,
+        cx, entry_y,
+        cx + _dx, entry_y + _dy,
         arrow="last",
-        fill="red",
+        fill='red',
         width=2,
     )
     canvas.create_text(
-        side_pad + avail_w / 2 + 8,
-        top_pad - 10,
-        text="light",
-        anchor="w",
-        font=DEFAULT_CANVAS["font"],
-        fill="red",
+        cx + 12,
+        stem_top_y + 2,
+        text=f"light ({_aoi_deg:.0f}°)",
+        anchor='w',
+        font=DEFAULT_CANVAS['font'],
+        fill='red',
     )
 
 

@@ -65,8 +65,14 @@ class GeneratorTab:
         # Cache the refractiveindex DB tree (lazy, only when DB picker is shown)
         self._db_tree: dict | None = None
 
-        # Wavelength range
+        # Wavelength range + linked energy range + n_points
         self.range = Range()
+        self.wl_min_var: tk.StringVar | None = None
+        self.wl_max_var: tk.StringVar | None = None
+        self.e_min_var: tk.StringVar | None = None
+        self.e_max_var: tk.StringVar | None = None
+        self.n_points_var = tk.StringVar(value="200")
+        self._syncing_range = False
         self.last_wl: np.ndarray | None = None
         self.last_psi: np.ndarray | None = None
         self.last_delta: np.ndarray | None = None
@@ -89,24 +95,41 @@ class GeneratorTab:
         top = ttk.Frame(self.frame)
         top.pack(side="top", fill="x", padx=4, pady=4)
 
+        # Row 0: wl range + energy range (linked) + n_points + AOI
         ttk.Label(top, text="wl/nm").grid(row=0, column=0, padx=2)
         self.wl_min_var = tk.StringVar(value=str(self.range.wl_min_nm))
         self.wl_max_var = tk.StringVar(value=str(self.range.wl_max_nm))
         ttk.Entry(top, textvariable=self.wl_min_var, width=8).grid(row=0, column=1, padx=2)
         ttk.Entry(top, textvariable=self.wl_max_var, width=8).grid(row=0, column=2, padx=2)
-        ttk.Label(top, text="  AOI/deg").grid(row=0, column=3, padx=2)
+
+        ttk.Label(top, text="E/eV").grid(row=0, column=3, padx=2)
+        self.e_min_var = tk.StringVar(value=f"{self.range.e_max_eV:.4g}")
+        self.e_max_var = tk.StringVar(value=f"{self.range.e_min_eV:.4g}")
+        ttk.Entry(top, textvariable=self.e_min_var, width=7).grid(row=0, column=4, padx=2)
+        ttk.Entry(top, textvariable=self.e_max_var, width=7).grid(row=0, column=5, padx=2)
+
+        ttk.Label(top, text="N pts").grid(row=0, column=6, padx=2)
+        ttk.Entry(top, textvariable=self.n_points_var, width=5).grid(row=0, column=7, padx=2)
+
+        ttk.Label(top, text="AOI/deg").grid(row=0, column=8, padx=2)
         self.aoi_var = tk.StringVar(value="70")
-        ttk.Entry(top, textvariable=self.aoi_var, width=6).grid(row=0, column=4, padx=2)
+        ttk.Entry(top, textvariable=self.aoi_var, width=6).grid(row=0, column=9, padx=2)
 
         ttk.Button(top, text="Generate", command=self._on_generate).grid(
-            row=0, column=5, padx=8
+            row=0, column=10, padx=8
         )
         ttk.Button(top, text="Export CSV", command=self._on_export_csv).grid(
-            row=0, column=6, padx=2
+            row=0, column=11, padx=2
         )
         ttk.Button(top, text="Export diagram", command=self._on_export_diagram).grid(
-            row=0, column=7, padx=2
+            row=0, column=12, padx=2
         )
+
+        # Link wl <-> energy ranges (mirror of legacy _sync_range_from_*)
+        self.wl_min_var.trace_add("write", lambda *_: self._on_wl_or_e_change("wl"))
+        self.wl_max_var.trace_add("write", lambda *_: self._on_wl_or_e_change("wl"))
+        self.e_min_var.trace_add("write", lambda *_: self._on_wl_or_e_change("e"))
+        self.e_max_var.trace_add("write", lambda *_: self._on_wl_or_e_change("e"))
 
         # Middle: layer list (left) + plot (right)
         middle = ttk.Frame(self.frame)
@@ -124,8 +147,8 @@ class GeneratorTab:
         # Diagram canvas
         self.diagram_canvas = tk.Canvas(
             left,
-            width=220,
-            height=220,
+            width=300,
+            height=280,
             bg="white",
             highlightthickness=1,
             highlightbackground="gray",
@@ -565,6 +588,35 @@ class GeneratorTab:
         with contextlib.suppress(Exception):
             draw_stack_diagram(self.diagram_canvas, self.layers)
 
+    # ----- wl <-> energy range sync -----
+
+    def _on_wl_or_e_change(self, src: str) -> None:
+        """Bidirectional wl <-> energy sync with recursion guard."""
+        if self._syncing_range:
+            return
+        self._syncing_range = True
+        try:
+            if src == "wl":
+                try:
+                    wl_min = float(self.wl_min_var.get())
+                    wl_max = float(self.wl_max_var.get())
+                except ValueError:
+                    return
+                if wl_min > 0 and wl_max > 0:
+                    self.e_max_var.set(f"{1240.0 / wl_min:.4g}")
+                    self.e_min_var.set(f"{1240.0 / wl_max:.4g}")
+            else:
+                try:
+                    e_min = float(self.e_min_var.get())
+                    e_max = float(self.e_max_var.get())
+                except ValueError:
+                    return
+                if e_min > 0 and e_max > 0:
+                    self.wl_max_var.set(f"{1240.0 / e_min:.4g}")
+                    self.wl_min_var.set(f"{1240.0 / e_max:.4g}")
+        finally:
+            self._syncing_range = False
+
     # ----- generate -----
     def _build_structure(self) -> Structure:
         # Sync widget values to layer.thickness_param before building
@@ -584,8 +636,11 @@ class GeneratorTab:
             wl_min = float(self.wl_min_var.get())
             wl_max = float(self.wl_max_var.get())
             aoi = float(self.aoi_var.get())
+            n_pts = int(float(self.n_points_var.get()))
+            if n_pts < 10:
+                n_pts = 10
         except ValueError:
-            messagebox.showerror("Error", "Wavelength / AOI must be numeric")
+            messagebox.showerror("Error", "Wavelength / AOI / N points must be numeric")
             return
         if wl_min >= wl_max:
             messagebox.showerror("Error", "wl_min must be < wl_max")
@@ -597,7 +652,7 @@ class GeneratorTab:
             return
 
         # Run DB range check (advisory only -- the build_ri path handles out-of-range)
-        wl = np.linspace(wl_min, wl_max, 200)
+        wl = np.linspace(wl_min, wl_max, n_pts)
         warnings = check_db_ranges(self.layers, wl)
         if warnings:
             messagebox.showwarning(
