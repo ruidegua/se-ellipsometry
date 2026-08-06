@@ -147,13 +147,18 @@ class DispersionModelCard(ttk.LabelFrame):
         top = ttk.Frame(self)
         top.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
         self.kind_var = tk.StringVar(value=kind)
-        ttk.Combobox(
+        kind_cb = ttk.Combobox(
             top,
             textvariable=self.kind_var,
             values=list(DISPERSION_KINDS),
             state="readonly",
             width=12,
-        ).grid(row=0, column=0, padx=2)
+        )
+        kind_cb.grid(row=0, column=0, padx=2)
+        kind_cb.bind(
+            "<<ComboboxSelected>>",
+            lambda *_: on_kind_change(self.kind_var.get()),
+        )
         ttk.Button(top, text="Remove", command=on_remove).grid(row=0, column=1, padx=2)
 
         # Param rows

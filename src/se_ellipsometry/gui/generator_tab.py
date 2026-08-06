@@ -431,11 +431,11 @@ class GeneratorTab:
         self.fig_pd.tight_layout()
         self.canvas_pd.draw()
 
-        # Plot n, k for middle layers only
+        # Plot n, k for substrate + middle layers (skip air ambient)
         self.ax_n.clear()
         self.ax_k.clear()
         for layer in self.layers:
-            if layer.is_substrate or layer.is_ambient:
+            if layer.is_ambient:
                 continue
             try:
                 eps1, eps2, n, k = layer_epsilon(layer, wl_out)
@@ -452,11 +452,11 @@ class GeneratorTab:
         self.fig_nk.tight_layout()
         self.canvas_nk.draw()
 
-        # Plot eps
+        # Plot eps for substrate + middle layers (skip air ambient)
         self.ax_eps1.clear()
         self.ax_eps2.clear()
         for layer in self.layers:
-            if layer.is_substrate or layer.is_ambient:
+            if layer.is_ambient:
                 continue
             try:
                 eps1, eps2, _, _ = layer_epsilon(layer, wl_out)
