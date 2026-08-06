@@ -256,6 +256,10 @@ class FitterTab:
                     value=val, vary=True, bounds=bounds, name=f"{new_kind}_{pname}",
                 )
             self._render_layer_widgets()
+            # Re-plot so the user sees updated n/k/eps right away.
+            if self.last_wl is not None:
+                with contextlib.suppress(Exception):
+                    self._plot_fit()
 
         def on_remove():
             self.layers[layer_idx].dispersion_models.pop(dm_idx)
@@ -289,6 +293,10 @@ class FitterTab:
         if 0 <= layer_idx < len(self.layers):
             self.layers[layer_idx].dispersion_models.append(DispersionModel("Lorentz"))
             self._render_layer_widgets()
+            # Re-plot so the user sees the new oscillator in n/k/eps.
+            if getattr(self, "last_wl", None) is not None:
+                with contextlib.suppress(Exception):
+                    self._plot_fit()
 
     def _on_add_layer(self) -> None:
         new = Layer(name=f"layer{len(self.layers)}", source="model")

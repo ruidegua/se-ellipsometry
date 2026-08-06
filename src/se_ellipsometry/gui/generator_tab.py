@@ -444,6 +444,12 @@ class GeneratorTab:
                 )
             self._render_layer_widgets()
             self._refresh_diagram()
+            # Force re-plot so the user sees the updated n/k/eps right away.
+            # (ParamRow value traces trigger auto-regen, but switching
+            # the kind itself doesn't fire a value trace.)
+            if self.last_wl is not None:
+                with contextlib.suppress(Exception):
+                    self._plot_fit()  # reuses cached last_wl/last_aoi
 
         def on_remove():
             self.layers[layer_idx].dispersion_models.pop(dm_idx)
@@ -519,6 +525,10 @@ class GeneratorTab:
             self.layers[layer_idx].dispersion_models.append(DispersionModel("Lorentz"))
             self._render_layer_widgets()
             self._refresh_diagram()
+            # Re-plot so the user sees the new oscillator in n/k/eps.
+            if getattr(self, 'last_wl', None) is not None:
+                with contextlib.suppress(Exception):
+                    self._plot_fit()
 
     def _on_add_layer(self) -> None:
         # Insert a new middle layer before ambient
