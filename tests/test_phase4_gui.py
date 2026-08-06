@@ -380,6 +380,251 @@ def test_end_to_end_generate_to_fit(tk_root, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Regression: multi-oscillator sync + results display
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_fit_sync_preserves_same_kind_multi_oscillator(tk_root):
+    """Regression: same-kind oscillators must not overwrite each other.
+
+    Bug: `_sync_fitted_to_gui` matched by `(layer, kind)` only, so a stack
+    with 2 Lorentz oscillators on the same layer collapsed all fitted
+    values onto the first oscillator (the second was silently zeroed /
+    never updated).
+
+    Fix: param names now carry osc_idx (`sub_Lorentz_0_Am`,
+    `sub_Lorentz_1_Am`) and `_sync_fitted_to_gui` dispatches by index.
+    """
+    from se_ellipsometry.fitting import fit
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    tab = FitterTab(tk_root)
+
+    # Two Lorentz oscillators on the substrate
+    sub = tab.layers[0]
+    sub.dispersion_models = [DispersionModel("Lorentz"), DispersionModel("Lorentz")]
+
+    # Distinct true values
+    truths = [
+        {"Am": 1.5, "Br": 0.3, "En": 2.5, "Einf": 1.5},
+        {"Am": 0.8, "Br": 0.5, "En": 3.5, "Einf": 1.7},
+    ]
+    for dm, t in zip(sub.dispersion_models, truths, strict=False):
+        for pname, v in t.items():
+            dm.param_dict[pname].value = v
+
+    # Synthesize data
+    wl = np.linspace(400, 800, 41)
+    aois = np.full_like(wl, 70.0)
+    from se_ellipsometry.optics.se_forward import forward_psi_delta
+    sub_true = layer_substrate(source="model")
+    sub_true.dispersion_models = [DispersionModel("Lorentz"), DispersionModel("Lorentz")]
+    for dm, t in zip(sub_true.dispersion_models, truths, strict=False):
+        for pname, v in t.items():
+            dm.param_dict[pname].value = v
+    psi_t, delta_t = forward_psi_delta(Structure([sub_true, layer_air()]), wl, aois)
+    tab.wavelengths = wl
+    tab.aois = aois
+    tab.psi_meas = psi_t
+    tab.delta_meas = delta_t
+
+    # Fit (fast path is eligible: bare substrate + analytic dispersion)
+    result = fit(Structure(tab.layers), wl, psi_t, delta_t, aoi=aois, n_starts=3, fast=True)
+
+    # Sync fitted values to GUI widgets
+    tab.last_result = result
+    tab.last_struct = Structure(tab.layers)
+    tab._sync_fitted_to_gui(result)
+
+    # Each oscillator should keep its own distinct values, not be
+    # overwritten by the other.
+    for dm, t in zip(sub.dispersion_models, truths, strict=False):
+        for pname, expected in t.items():
+            actual = dm.param_dict[pname].value
+            assert abs(actual - expected) < 1e-3, (
+                f"oscillator parameter reset/wrong: {pname} expected {expected}, got {actual}"
+            )
+
+
+@pytest.mark.gui
+def test_results_table_groups_same_kind_oscillators(tk_root):
+    """Regression: results table groups by (layer, kind, osc_idx).
+
+    Without osc_idx, the table would print a single `sub (Lorentz)`
+    block with all 8 params, making it impossible to tell which oscillator
+    a value belongs to.
+    """
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    tab = FitterTab(tk_root)
+    tab.layers[0].dispersion_models = [DispersionModel("Lorentz"), DispersionModel("Lorentz")]
+
+    # Mock result with 8 params across 2 oscillators
+    class MockParam:
+        def __init__(self, name, value):
+            self._name = name
+            self.value = value
+            self.vary = True
+            from refnx.analysis import Parameter
+            bounds = (0.0, 200.0) if "Am" in name else (0.0, 10.0)
+            self.bounds = type("B", (), {"lb": bounds[0], "ub": bounds[1]})()
+
+        def __repr__(self):  # for debugging
+            return f"MockParam({self._name}={self.value})"
+
+    from se_ellipsometry.fitting.results import FitResult
+    param_info = []
+    for osc_i, vals in enumerate([{"Am": 1.5, "Br": 0.3, "En": 2.5, "Einf": 1.5},
+                                    {"Am": 0.8, "Br": 0.5, "En": 3.5, "Einf": 1.7}]):
+        for pname, v in vals.items():
+            name = f"sub_Lorentz_{osc_i}_{pname}"
+            p = MockParam(name, v)
+            param_info.append({"name": name, "value": v, "param": p})
+    errs = [0.01] * 8
+    result = FitResult(
+        best_result=None, param_info=param_info, param_err=errs,
+        rmse_psi=0.1, rmse_delta=0.1, n_data=82, n_vary=8, dof=74,
+        nfev=10, status=1, message="mock", chi2_red=1e-3,
+    )
+    tab.last_result = result
+    tab.update_results_table()
+    text = tab.result_text.get("1.0", tk.END)
+
+    # Both oscillators should appear as separate labelled groups
+    assert "sub  (Lorentz #0)" in text, f"Missing Lorentz #0 group in:\n{text}"
+    assert "sub  (Lorentz #1)" in text, f"Missing Lorentz #1 group in:\n{text}"
+    # Single-osc case must NOT print a '#N' suffix
+    tab.layers[0].dispersion_models = [DispersionModel("Lorentz")]
+    param_info2 = []
+    for pname, v in {"Am": 1.5, "Br": 0.3, "En": 2.5, "Einf": 1.5}.items():
+        name = f"sub_Lorentz_0_{pname}"
+        p = MockParam(name, v)
+        param_info2.append({"name": name, "value": v, "param": p})
+    result2 = FitResult(
+        best_result=None, param_info=param_info2, param_err=[0.01] * 4,
+        rmse_psi=0.1, rmse_delta=0.1, n_data=82, n_vary=4, dof=78,
+        nfev=10, status=1, message="mock", chi2_red=1e-3,
+    )
+    tab.last_result = result2
+    tab.update_results_table()
+    text2 = tab.result_text.get("1.0", tk.END)
+    assert "sub  (Lorentz)" in text2 and "sub  (Lorentz #0)" not in text2, (
+        f"Single-osc should not print '#0' suffix; got:\n{text2}"
+    )
+
+
+@pytest.mark.gui
+def test_app_initial_state_zoomed(tk_root):
+    """App.__init__ must maximize the root window on first launch.
+
+    On Windows + X11 this is state('zoomed'); on macOS Tk falls back to
+    the geometry string. We just check that the title is set and the
+    root window is realized (winfo_exists) -- the actual zoom level
+    depends on the WM, but the call must not raise.
+    """
+    from se_ellipsometry.gui.app import App
+    app = App(tk_root)
+    assert tk_root.winfo_exists() == 1
+    # Title is always set, regardless of maximize success
+    assert tk_root.title() == "se-ellipsometry"
+
+
+@pytest.mark.gui
+def test_fit_epsilon_dialog_maximized(tk_root):
+    """show_fit_epsilon_dialog must maximize its Toplevel on open.
+
+    On Windows + X11: state('zoomed'). Otherwise: best-effort geometry.
+    """
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from se_ellipsometry.gui.fitter_tools import show_fit_epsilon_dialog
+
+    tab = FitterTab(tk_root)
+    # Realistic synthetic data so the inversion succeeds
+    sub_true = layer_substrate(source="model")
+    sub_true.dispersion_models = [DispersionModel("Lorentz")]
+    sub_true.dispersion_models[0].param_dict["Am"].value = 1.5
+    sub_true.dispersion_models[0].param_dict["Br"].value = 0.3
+    sub_true.dispersion_models[0].param_dict["En"].value = 2.5
+    sub_true.dispersion_models[0].param_dict["Einf"].value = 1.5
+    wl = np.linspace(400, 800, 41)
+    aois = np.full_like(wl, 70.0)
+    from se_ellipsometry.optics.se_forward import forward_psi_delta
+    psi_t, delta_t = forward_psi_delta(Structure([sub_true, layer_air()]), wl, aois)
+    tab.wavelengths = wl
+    tab.aois = aois
+    tab.psi_meas = psi_t
+    tab.delta_meas = delta_t
+
+    show_fit_epsilon_dialog(tab)
+    tk_root.update_idletasks()
+
+    # Find the new Toplevel (it is parented under the tab, not the root)
+    eps_windows = []
+    def walk(w):
+        for c in w.winfo_children():
+            if isinstance(c, tk.Toplevel):
+                eps_windows.append(c)
+            walk(c)
+    walk(tk_root)
+    assert eps_windows, "Fit epsilon dialog Toplevel was not created"
+    eps_win = eps_windows[0]
+    assert "Fit analytic inverted" in eps_win.title()
+    # On Windows / X11 the state should be 'zoomed'; on macOS Tk can't,
+    # so we don't assert exact state -- only that the window is visible.
+    # The implementation MUST try state('zoomed') first, so on Windows
+    # this assertion holds.
+    import sys
+    if sys.platform.startswith("win") or sys.platform.startswith("linux"):
+        assert eps_win.state() == "zoomed", (
+            f"Expected zoomed on {sys.platform}, got {eps_win.state()!r}"
+        )
+
+
+@pytest.mark.gui
+def test_fitter_tab_layout_separates_fit_panel_from_model_panel(tk_root):
+    """Layout regression: 3 Fit / Results / Log live on the right, not in
+    the left column that holds Tools / Data / Model.
+
+    Before the fix the left column was a 430 px wide scrolling list of all
+    six sections; the plot was shoved against the right edge. After the
+    fix the left column is Tools / Data / Model only, and the right column
+    holds Fit controls + Plot + Results + Log, so the user can read the
+    fit results without scrolling.
+    """
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from tkinter import ttk
+    tab = FitterTab(tk_root)
+
+    # Direct children of tab.frame: [left_outer, right_outer]
+    children = list(tab.frame.winfo_children())
+    assert len(children) == 2, (
+        f"Expected 2 top-level columns (left + right), got {len(children)}: "
+        f"{[type(c).__name__ for c in children]}"
+    )
+
+    # Left column has fixed width 430 and contains Tools / Data / Model
+    left_outer = children[0]
+    left_label_texts = set()
+    def collect_label_texts(w):
+        for c in w.winfo_children():
+            if isinstance(c, ttk.LabelFrame):
+                left_label_texts.add(c.cget("text"))
+            collect_label_texts(c)
+    collect_label_texts(left_outer)
+    assert {"0 Tools", "1 Data", "2 Model: air | ... | substrate"}.issubset(left_label_texts)
+    assert "3 Fit" not in left_label_texts, (
+        "3 Fit must be on the right column, not the left"
+    )
+    assert "Results" not in left_label_texts, (
+        "Results must be on the right column, not the left"
+    )
+    assert "Log" not in left_label_texts, (
+        "Log must be on the right column, not the left"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Skip control for headless CI
 # ---------------------------------------------------------------------------
 

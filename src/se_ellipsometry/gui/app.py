@@ -20,7 +20,20 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("se-ellipsometry")
+        # Default fallback geometry (used if maximize isn't supported).
         self.root.geometry("1400x900")
+        # Start maximized so users see all panels (Tools / Data / Model /
+        # Fit / Plot / Results / Log) on first launch. state("zoomed") is
+        # Windows; wm_attributes("-zoomed", True) is Linux/X11. macOS has
+        # no native maximize-to-fullscreen via Tk -- the fallback geometry
+        # above is large enough to be usable.
+        try:
+            self.root.state("zoomed")
+        except tk.TclError:
+            try:
+                self.root.wm_attributes("-zoomed", True)
+            except tk.TclError:
+                pass
 
         # Lazy import to avoid Tk init at package import time
         from .fitter_tab import FitterTab

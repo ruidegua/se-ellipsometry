@@ -77,13 +77,13 @@ def collect_varying_params(
                 )
             )
         if layer.source == "model":
-            for dm in layer.dispersion_models:
+            for dm_idx, dm in enumerate(layer.dispersion_models):
                 for pname, p in dm.param_dict.items():
                     if not p.vary:
                         continue
                     out.append(
                         (
-                            f"{layer.name}_{dm.kind}_{pname}",
+                            f"{layer.name}_{dm.kind}_{dm_idx}_{pname}",
                             p,
                             (
                                 lambda v, _dm=dm, _pname=pname: _dm.param_dict[_pname].__setattr__(
