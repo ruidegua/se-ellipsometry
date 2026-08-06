@@ -12,6 +12,7 @@ and write results back (log, apply_to_substrate, last_* caches).
 
 from __future__ import annotations
 
+import contextlib
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 
@@ -309,9 +310,11 @@ def show_fit_epsilon_dialog(tab) -> None:
     paned = ttk.PanedWindow(win, orient=tk.HORIZONTAL)
     paned.pack(fill="both", expand=True, padx=8, pady=4)
     left_pane = ttk.Frame(paned)
+    middle_pane = ttk.Frame(paned)
     right_pane = ttk.Frame(paned)
     paned.add(left_pane, weight=2)
-    paned.add(right_pane, weight=3)
+    paned.add(middle_pane, weight=3)
+    paned.add(right_pane, weight=2)
 
     # ----- Add-buttons + Cache rows (placed ABOVE the oscillator list) -----
     add_row1 = ttk.Frame(left_pane)
@@ -412,7 +415,11 @@ def show_fit_epsilon_dialog(tab) -> None:
             ax_e2 = fig.add_subplot(311)
             ax_e1 = fig.add_subplot(312, sharex=ax_e2)
             ax_r = fig.add_subplot(313, sharex=ax_e2)
-            fig.set_size_inches(7, 7.5)
+            # Don't re-set figsize here -- forcing 7x7.5 inches on every
+            # redraw leaves the old pixels in the canvas when the widget
+            # resizes, producing visible "ghost" duplicates. The initial
+            # figsize set during fig creation is enough; matplotlib's
+            # tkagg draw() adapts to the widget's actual pixel size.
 
             use_post_fit_e2 = (fit_total_eps2 is not None) and (result is not None)
             use_post_fit_e1 = (fit_total_eps1 is not None) and (result is not None)
@@ -576,20 +583,27 @@ def show_fit_epsilon_dialog(tab) -> None:
         _attach_traces_local(meta)
         _redraw_preview_local()
 
-    # Plot frame
-    plot_frame = ttk.LabelFrame(right_pane, text="Preview", padding=5)
+    # Plot frame (middle pane)
+    plot_frame = ttk.LabelFrame(middle_pane, text="Preview", padding=5)
     plot_frame.pack(fill="both", expand=True)
     preview_fig_holder: dict = {"fig": None, "canvas": None}
-    preview_fig_holder["fig"] = Figure(figsize=(7, 7.5), dpi=100)
+    # Track size changes so the canvas can refresh on resize (avoids ghosting).
+    preview_fig_holder["fig"] = Figure(figsize=(6, 7), dpi=100)
     preview_fig_holder["canvas"], _ = embed_matplotlib(plot_frame, preview_fig_holder["fig"])
 
-    # Result box (multi-line, scrollable; gives fit + apply buttons room)
-    res_frame = ttk.LabelFrame(win, text="Fit result", padding=4)
-    res_frame.pack(fill="x", padx=8, pady=(2, 2))
+    def _on_plot_resize(_e):
+        with contextlib.suppress(Exception):
+            preview_fig_holder["canvas"].draw_idle()
+
+    plot_frame.bind("<Configure>", _on_plot_resize)
+
+    # Result box (right pane top) -- multi-line, scrollable
+    res_frame = ttk.LabelFrame(right_pane, text="Fit result", padding=4)
+    res_frame.pack(fill="both", expand=True, padx=4, pady=(4, 4))
     res_text = scrolledtext.ScrolledText(
-        res_frame, height=6, font=("Consolas", 9), wrap="none",
+        res_frame, height=8, font=("Consolas", 9), wrap="none",
     )
-    res_text.pack(fill="x")
+    res_text.pack(fill="both", expand=True)
     res_text.insert(tk.END, "Result: (click Fit)")
 
     def do_fit():
@@ -719,8 +733,8 @@ def show_fit_epsilon_dialog(tab) -> None:
             parent=win,
         )
 
-    btns = ttk.Frame(win)
-    btns.pack(fill="x", padx=8, pady=6)
+    btns = ttk.Frame(right_pane)
+    btns.pack(fill="x", padx=4, pady=(0, 6))
     ttk.Button(btns, text="Fit", command=do_fit).pack(side="left", padx=4)
     ttk.Button(btns, text="Apply to substrate (initial guess)", command=apply_to_substrate).pack(
         side="left", padx=4,
