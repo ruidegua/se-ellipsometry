@@ -42,6 +42,17 @@ class ParamRow(ttk.Frame):
     """A single refnx.Parameter row: value / lb / ub / vary widgets.
 
     Provenance: SE_GUIFit_v0.9.8.py:3672-3763 (legacy ParamRow).
+
+    on_change fires when the user edits the value field (a write trace
+    on val_var). on_vary_change fires when the user clicks the vary
+    checkbox (a Checkbutton ``command=`` callback, NOT a trace -- so
+    programmatic ``vary_var.set(...)`` does NOT trigger it; use
+    :meth:`set_vary` for programmatic updates).
+
+    Why two callbacks instead of one: a single ``on_change(name, value,
+    vary)`` would be cleaner, but every existing caller already passes
+    a 2-arg ``on_change(pname, value)``. Keeping the signature stable
+    and adding a sibling callback is the smallest correct change.
     """
 
     def __init__(
@@ -53,10 +64,12 @@ class ParamRow(ttk.Frame):
         vary: bool = True,
         compact: bool = False,
         on_change: Callable[[float], None] | None = None,
+        on_vary_change: Callable[[bool], None] | None = None,
     ):
         super().__init__(parent)
         self.name = name
         self._on_change = on_change
+        self._on_vary_change = on_vary_change
         # Tk variables
         self.val_var = tk.StringVar(value=f"{default_value:.6g}")
         self.lb_var = tk.StringVar(value=f"{bounds[0]:.6g}")
@@ -85,7 +98,14 @@ class ParamRow(ttk.Frame):
         ).grid(row=0, column=1, padx=2, sticky="ew")
         ttk.Entry(self, textvariable=self.lb_var, width=w_bnd).grid(row=0, column=2, padx=2)
         ttk.Entry(self, textvariable=self.ub_var, width=w_bnd).grid(row=0, column=3, padx=2)
-        ttk.Checkbutton(self, text="vary", variable=self.vary_var).grid(row=0, column=4, padx=2)
+        # Checkbutton uses ``command=`` so user clicks fire the callback,
+        # but programmatic ``vary_var.set(...)`` (via set_vary / _sync)
+        # does NOT. This avoids feedback loops when the GUI is being
+        # refreshed from the model after fit.
+        ttk.Checkbutton(
+            self, text="vary", variable=self.vary_var,
+            command=self._on_vary_toggle,
+        ).grid(row=0, column=4, padx=2)
 
         # Trace: when user changes value, notify via callback
         if on_change is not None:
@@ -98,6 +118,11 @@ class ParamRow(ttk.Frame):
             return 0.0
 
     def set_value(self, v: float) -> None:
+        """Programmatic value update; does NOT fire on_change (string trace
+        would re-fire on_change on every set -- intentional for symmetry
+        with refnx semantics where the model owns the value, but caller
+        is responsible for any model-side updates).
+        """
         self.val_var.set(f"{v:.6g}")
 
     def bounds(self) -> tuple[float, float]:
@@ -108,6 +133,20 @@ class ParamRow(ttk.Frame):
 
     def vary(self) -> bool:
         return bool(self.vary_var.get())
+
+    def set_vary(self, v: bool) -> None:
+        """Programmatic vary update; does NOT fire on_vary_change.
+
+        Use this to sync the checkbox state from the model after a fit
+        or other refnx-driven update -- the model is the source of
+        truth, so we don't want the sync to bounce back into the model.
+        """
+        self.vary_var.set(bool(v))
+
+    def _on_vary_toggle(self) -> None:
+        """User clicked the vary Checkbutton. Fire the change callback."""
+        if self._on_vary_change is not None:
+            self._on_vary_change(self.name, bool(self.vary_var.get()))
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +180,21 @@ class SourcePicker(ttk.LabelFrame):
 
 
 class DispersionModelCard(ttk.LabelFrame):
-    """One analytic dispersion model: kind Combobox + ParamRow list + remove button."""
+    """One analytic dispersion model: kind Combobox + ParamRow list + remove button.
+
+    Parameters
+    ----------
+    vary_getter : callable(pname) -> bool, optional
+        If provided, called for each oscillator param when the card
+        rebuilds; the returned bool seeds that param's vary checkbox.
+        Used by FitterTab to seed ParamRows from ``dm.param_dict[p].vary``
+        so the GUI reflects the model state across rebuilds (notably the
+        rebuild triggered by ``_sync_fitted_to_gui`` after Fit).
+    on_vary_change : callable(pname, new_vary) -> None, optional
+        Forwarded to each ParamRow so user clicks on the vary checkbox
+        propagate back to the caller (typically updates
+        ``dm.param_dict[pname].vary``).
+    """
 
     def __init__(
         self,
@@ -150,12 +203,16 @@ class DispersionModelCard(ttk.LabelFrame):
         on_kind_change: Callable[[str], None],
         on_remove: Callable[[], None],
         on_param_change: Callable | None = None,
+        on_vary_change: Callable | None = None,
+        vary_getter: Callable | None = None,
     ):
         super().__init__(parent, text=f"Dispersion ({kind})")
         self.kind = kind
         self._on_kind_change = on_kind_change
         self._on_remove = on_remove
         self._on_param_change = on_param_change
+        self._on_vary_change = on_vary_change
+        self._vary_getter = vary_getter
         self._syncing_to_gui = False  # v0.4.1 debounce
 
         # Top row: kind + remove (kind Combobox stretches, Remove stays fixed)
@@ -196,13 +253,19 @@ class DispersionModelCard(ttk.LabelFrame):
         # Build from preset
         preset = DISPERSION_PRESETS.get(self.kind, {})
         for i, (pname, (val, bounds)) in enumerate(preset.items()):
+            # v0.4.1+ (2026-08-08): honor the model-side vary flag so
+            # that a post-fit rebuild doesn't snap all checkboxes back
+            # to ON. Caller that wants fresh-ON-for-everything (e.g.
+            # generator / kind-change) just leaves vary_getter=None.
+            vary = bool(self._vary_getter(pname)) if self._vary_getter else True
             row = ParamRow(
                 self,
                 pname,
                 val,
                 bounds,
-                vary=True,
+                vary=vary,
                 on_change=self._on_param_change,
+                on_vary_change=self._on_vary_change,
             )
             row.grid(row=i + 1, column=0, sticky="ew", padx=2, pady=1)
             self._param_rows[pname] = row

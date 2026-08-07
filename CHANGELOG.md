@@ -7,6 +7,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+- **GUI: vary checkboxes preserved across post-fit rebuild** (2026-08-08).
+  User reported (2026-08-08 07:20): "fit主面板点击fit后，振子vary都自动变成了on，之前手动设置的都失效了".
+  Two coupled root causes:
+  1. `DispersionModelCard._rebuild_params` hardcoded `vary=True` when
+     rebuilding ParamRows, ignoring the actual `dm.param_dict[p].vary`.
+     So `_render_layer_widgets()` (triggered after `_sync_fitted_to_gui`)
+     snapped every vary checkbox back to ON, overriding user settings.
+  2. `ParamRow`'s vary `Checkbutton` had no callback — toggling only
+     changed the local `vary_var`; `dm.param_dict[p].vary` stayed True,
+     so the next fit still varied the param even though the GUI showed OFF.
+  Fix: thread `vary_getter` (rebuild-time seed) and `on_vary_change`
+  (user-click propagation) through `DispersionModelCard` → `ParamRow`.
+  Programmatic `ParamRow.set_vary(v)` is silent (no feedback loop); user
+  clicks fire `_on_vary_toggle` → `on_vary_change(pname, new_vary)`.
+  5 new regression tests in `tests/test_phase4_gui.py` cover:
+  ParamRow user click → callback, set_vary silence, vary_getter seeding,
+  DispersionModelCard propagation, end-to-end FitterTab rebuild.
+  Files: `src/se_ellipsometry/gui/{shared_widgets,fitter_tab}.py` +
+  `tests/test_phase4_gui.py`. 5 new tests pass, no regressions in
+  178 non-GUI/non-slow + 26 GUI tests.
+
 ### Added
 - Initial project scaffold (Phase 0, 2026-08-06)
   - Package layout: `core/` `io/` `optics/` `fitting/` `gui/` `cli/`
