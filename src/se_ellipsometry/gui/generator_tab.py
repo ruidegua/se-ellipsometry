@@ -164,6 +164,10 @@ class GeneratorTab:
         ttk.Button(btns, text="- Remove", command=self._on_remove_layer).pack(
             side="left", padx=2
         )
+        ttk.Button(
+            btns, text="Import oscillators (CSV)",
+            command=self._action_import_oscillators_csv,
+        ).pack(side="left", padx=2)
 
         # Layer widgets container (scrollable so many oscillators fit)
         # make_scrollable_frame now uses Text + window_create internally
@@ -583,6 +587,56 @@ class GeneratorTab:
             self.layers.pop(idx)
             self._render_layer_widgets()
             self._refresh_diagram()
+
+    def _action_import_oscillators_csv(self) -> None:
+        """Load oscillators from a CSV exported by the eps-fit dialog.
+
+        Replaces the substrate's `dispersion_models` after a confirmation
+        if existing oscillators are present.
+        """
+        from se_ellipsometry.gui.shared_widgets import (
+            import_oscillators_to_layer,
+            pick_oscillator_csv,
+        )
+
+        if not self.layers or not self.layers[0].is_substrate:
+            messagebox.showwarning("No substrate", "No substrate layer found.")
+            return
+        sub = self.layers[0]
+        if sub.source != "model":
+            ok = messagebox.askokcancel(
+                "Switch substrate to model source?",
+                "The substrate source is not 'model'. Importing oscillators "
+                "will switch it to 'model' and replace its dispersion.",
+            )
+            if not ok:
+                return
+            sub.source = "model"
+        if sub.dispersion_models and any(
+            m.param_dict for m in sub.dispersion_models
+        ):
+            ok = messagebox.askokcancel(
+                "Replace substrate oscillators?",
+                f"Substrate currently has {len(sub.dispersion_models)} "
+                "oscillator(s). Importing from CSV will replace them. "
+                "Continue?",
+            )
+            if not ok:
+                return
+        path = pick_oscillator_csv(self.frame)
+        if not path:
+            return
+        try:
+            n = import_oscillators_to_layer(sub, path)
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e))
+            return
+        self._render_layer_widgets()
+        self._refresh_diagram()
+        messagebox.showinfo(
+            "Import complete",
+            f"Imported {n} oscillator(s) into substrate from:\n{path}",
+        )
 
     def _refresh_diagram(self) -> None:
         with contextlib.suppress(Exception):

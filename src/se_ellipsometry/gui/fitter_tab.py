@@ -244,6 +244,13 @@ class FitterTab:
             gen_row, text="预览曲线 (Generate Curve)", command=self._generate_preview,
         ).pack(side="left", padx=2)
 
+        # Import oscillators from a CSV file exported by the
+        # 'fit analytic inverted epsilon' dialog. Replaces the substrate's
+        # dispersion_models (after confirmation if it already has any).
+        ttk.Button(
+            gen_row, text="Import oscillators (CSV)", command=self._action_import_oscillators_csv,
+        ).pack(side="left", padx=2)
+
         # ---- Right column: 3 Fit / Plot / Results / Log ----
         right_outer = ttk.Frame(self.frame)
         right_outer.pack(side="left", fill="both", expand=True, padx=4)
@@ -1025,6 +1032,58 @@ class FitterTab:
         from se_ellipsometry.gui.fitter_tools import show_epsilon_spectrum
 
         show_epsilon_spectrum(self)
+
+    def _action_import_oscillators_csv(self) -> None:
+        """Load oscillators from a CSV exported by the eps-fit dialog.
+
+        Replaces the substrate's `dispersion_models` with the imported
+        list (after confirming with the user if the substrate already
+        has models). Logs the result so the change is visible in the
+        Log panel.
+        """
+        from se_ellipsometry.gui.shared_widgets import (
+            import_oscillators_to_layer,
+            pick_oscillator_csv,
+        )
+
+        if not self.layers or not self.layers[0].is_substrate:
+            messagebox.showwarning(
+                "No substrate", "No substrate layer found.",
+            )
+            return
+        sub = self.layers[0]
+        if sub.source != "model":
+            ok = messagebox.askokcancel(
+                "Switch substrate to model source?",
+                "The substrate source is not 'model'. Importing oscillators "
+                "will switch it to 'model' and replace its dispersion.",
+            )
+            if not ok:
+                return
+            sub.source = "model"
+        if sub.dispersion_models and any(
+            m.param_dict for m in sub.dispersion_models
+        ):
+            ok = messagebox.askokcancel(
+                "Replace substrate oscillators?",
+                f"Substrate currently has {len(sub.dispersion_models)} "
+                "oscillator(s). Importing from CSV will replace them. "
+                "Continue?",
+            )
+            if not ok:
+                return
+        path = pick_oscillator_csv(self.frame)
+        if not path:
+            return
+        try:
+            n = import_oscillators_to_layer(sub, path)
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e))
+            self.log(f"✗ Import oscillators failed: {e}")
+            return
+        self.log(f"✓ Imported {n} oscillator(s) into substrate from {path}")
+        self._render_layer_widgets()
+        self._refresh_diagram()
 
     def _require_data(self) -> bool:
         if self.psi_meas is None or self.wavelengths is None:
