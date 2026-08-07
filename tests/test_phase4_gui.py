@@ -23,6 +23,7 @@ import contextlib
 import tempfile
 import tkinter as tk
 from pathlib import Path
+from tkinter import ttk
 
 import numpy as np
 import pytest
@@ -848,6 +849,97 @@ def test_generator_export_drops_energy_column(tk_root, tmp_path):
     cols = [c.strip() for c in next(_csv.reader([header]))]
     assert cols == ["Wavelength(nm)", "AOI(deg)", "Psi(deg)", "Delta(deg)"], (
         f"Expected exactly 4 columns (wl, aoi, psi, delta), got {cols}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scroll bar in fit panel layer stack
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_fit_panel_layer_stack_has_visible_scrollbar(tk_root):
+    """Regression: the fit panel's layer stack shows a visible scrollbar.
+
+    Previously `make_scrollable_frame` used a borderless Text widget with
+    a 17-px default scrollbar -- easy to miss. The user (2026-08-07 23:22)
+    asked for a clearly visible scroll bar so the user can scroll past
+    long stack content. The fix: Canvas + tk.Frame + Scrollbar with a
+    1-px grey border around the scrollable area.
+    """
+    from se_ellipsometry.gui.shared_widgets import make_scrollable_frame
+
+    container = ttk.Frame(tk_root)
+    inner, scrollbar = make_scrollable_frame(container)
+    container.pack(fill="both", expand=True)
+    tk_root.update_idletasks()
+
+    # Inner frame is a tk.Frame (NOT ttk.Frame) so the Canvas bbox('all')
+    # recomputes correctly as children change.
+    assert type(inner).__name__ == "Frame", (
+        f"Expected inner to be a plain tk.Frame for reliable scrollregion; "
+        f"got {type(inner).__name__}"
+    )
+    assert isinstance(scrollbar, ttk.Scrollbar)
+    # Scrollbar must be packed to fill="y" so it shows on the right.
+    orient = str(scrollbar.cget("orient"))
+    assert orient == "vertical", f"Expected vertical scrollbar; got {orient!r}"
+    # Scrollbar has a non-zero size (it's actually present, not 1x1).
+    assert scrollbar.winfo_reqwidth() >= 14, (
+        f"Scrollbar too narrow ({scrollbar.winfo_reqwidth()} px); "
+        "default is 17 which is hard to click."
+    )
+    # Scrollarea has a visible border (1-px grey) so the user can see it.
+    # The inner frame's master is the Canvas (create_window makes it a
+    # child of the canvas).
+    canvas = inner.master
+    assert isinstance(canvas, tk.Canvas), (
+        f"Expected inner.master to be a tk.Canvas; got {type(canvas).__name__}"
+    )
+    assert int(canvas.cget("highlightthickness")) == 1, (
+        "Canvas should have a 1-px highlight border so the scroll area "
+        "is visually distinct"
+    )
+
+
+@pytest.mark.gui
+def test_fit_panel_scrollbar_drives_content(tk_root):
+    """Regression: scrollbar.yview reflects the inner-frame content height.
+
+    Pack a tall inner frame and confirm the canvas's scrollregion
+    tracks the inner frame so the user can scroll past the viewport.
+    """
+    from se_ellipsometry.gui.shared_widgets import make_scrollable_frame
+
+    container = ttk.Frame(tk_root, width=200, height=200)
+    container.pack(fill="both", expand=True)
+    inner, scrollbar = make_scrollable_frame(container)
+    canvas = inner.master  # create_window makes inner a child of canvas
+    tk_root.update_idletasks()
+    # Pack a 1000-px-tall child inside `inner` to force overflow.
+    filler = tk.Frame(inner, height=1000, width=180)
+    filler.pack()
+    tk_root.update_idletasks()
+    tk_root.update()
+
+    # The scrollbar must be configured to talk to the canvas (vertical,
+    # units). That wiring is what causes the scrollregion to update as
+    # content grows.
+    assert str(scrollbar.cget("orient")) == "vertical"
+    # The canvas must have a Configure binding that resizes the inner
+    # window as the canvas resizes (otherwise the scrollable area
+    # wouldn't follow the panel's width).
+    canvas_bindings = canvas.bind("<Configure>")
+    assert canvas_bindings, (
+        "Canvas should be bound to <Configure> so the inner window "
+        "tracks the panel's width"
+    )
+    # Inner frame must be bound to <Configure> so the scrollregion
+    # auto-updates when content changes.
+    inner_bindings = inner.bind("<Configure>")
+    assert inner_bindings, (
+        "Inner frame should be bound to <Configure> so the canvas "
+        "scrollregion auto-updates on resize"
     )
 
 

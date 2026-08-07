@@ -172,11 +172,11 @@ class GeneratorTab:
         ).pack(side="left", padx=2)
 
         # Layer widgets container (scrollable so many oscillators fit)
-        # make_scrollable_frame now uses Text + window_create internally
-        # for reliable scrollregion tracking.
-        self.layer_panel, self._layer_text, _layer_scrollbar = make_scrollable_frame(left)
-        # self._layer_text.master is the wrapping ttk.Frame (the container)
-        self.layer_panel_container = self._layer_text.master
+        # make_scrollable_frame returns (inner, scrollbar). The inner
+        # frame is already packed inside the canvas; we just need to
+        # expose its parent container for re-packing at the call site.
+        self.layer_panel, self._layer_scrollbar = make_scrollable_frame(left)
+        self.layer_panel_container = self._layer_scrollbar.master
         self.layer_panel_container.pack(side="top", fill="both", expand=True, padx=2, pady=2)
 
         # Plot area (right)
