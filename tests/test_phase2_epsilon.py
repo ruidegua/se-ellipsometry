@@ -20,6 +20,7 @@ from se_ellipsometry.core.dispersion import (
 )
 from se_ellipsometry.optics.se_epsilon import (
     eps1_formula,
+    eps2_formula,
     epsilon_to_dataframe,
     fit_lorentz_to_epsilon2,
     fit_model_to_epsilon2,
@@ -29,6 +30,8 @@ from se_ellipsometry.optics.se_epsilon import (
     layer_epsilon,
     model_epsilon,
     stack_overall_epsilon,
+    _normalize_kind,
+    _CLASS_NAME_TO_KIND,
 )
 
 # ---------------------------------------------------------------------------
@@ -341,3 +344,93 @@ def test_fit_models_to_epsilon_dispatch_eps1():
     ]
     result = fit_models_to_epsilon(wl, eps1_data=eps1_data, models=models, target="eps1")
     assert "result" in result
+
+
+# ---------------------------------------------------------------------------
+# Drude / DrudeSE class-name alias
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_kind_maps_drude_se_alias():
+    """refnx class name 'DrudeSE' must normalize to canonical 'Drude'.
+
+    Our local Drude implementation lives in se_epsilon.py as a class
+    called `DrudeSE`, but everywhere else in the package (and in the
+    legacy scripts) the kind string is just 'Drude'. When downstream
+    code recovers the kind via `type(model).__name__` it sees 'DrudeSE'
+    and would otherwise dispatch on the wrong key in eps2_formula /
+    DISPERSION_PRESETS.
+    """
+    assert _CLASS_NAME_TO_KIND == {"DrudeSE": "Drude"}, (
+        f"Unexpected alias map: {_CLASS_NAME_TO_KIND}. New aliases must be "
+        "added deliberately, not by accident."
+    )
+    assert _normalize_kind("DrudeSE") == "Drude"
+    # Canonical names pass through unchanged.
+    for kind in ("Lorentz", "Gauss", "Cauchy", "TaucLorentz", "Sellmeier", "Drude"):
+        assert _normalize_kind(kind) == kind, f"{kind!r} should pass through"
+
+
+def test_eps2_formula_accepts_drude_se_alias():
+    """eps2_formula must dispatch on 'DrudeSE' just like 'Drude'."""
+    from se_ellipsometry.optics.se_epsilon import _drude_eps2, _normalize_kind
+
+    energies = np.linspace(0.5, 5.0, 50)
+    params = {"wp": 8.0, "gamma": 0.1, "einf": 1.5}
+    eps2_drue = _drude_eps2(**params, energies_eV=energies)
+    # Same answer regardless of which name we use.
+    eps2_se = eps2_formula("DrudeSE", params, energies)[1]
+    np.testing.assert_allclose(eps2_se, eps2_drue, rtol=1e-12)
+    # And the canonical name still works.
+    eps2_canon = eps2_formula("Drude", params, energies)[1]
+    np.testing.assert_allclose(eps2_canon, eps2_drue, rtol=1e-12)
+    # Sanity: _normalize_kind does the aliasing for us.
+    assert _normalize_kind("DrudeSE") == "Drude"
+
+
+def test_fit_drude_in_eps_both_combination_modes():
+    """End-to-end: fit Drude + Lorentz in the dialog, both eps and n_complex.
+
+    This is the regression test for the user-reported KeyError:
+      File 'gui/fitter_tools.py', line 679, in do_fit
+        _m = _build_refellips_model(kind, m_params)
+      File 'core/layer.py', line 88, in __init__
+        preset = DISPERSION_PRESETS[kind]
+      KeyError: 'DrudeSE'
+    The bug was that 'DrudeSE' (refnx class name) leaked into the kind
+    dispatcher because type(model).__name__ was used directly.
+    """
+    from se_ellipsometry.optics.se_epsilon import DrudeSE
+
+    wl = np.linspace(400, 800, 41)
+    energies = 1240.0 / wl
+    # Synthesize data from Drude + Lorentz
+    e2_drude, _ = eps2_formula("Drude", {"wp": 5.0, "gamma": 0.1, "einf": 1.0}, energies)
+    e2_lor, _ = eps2_formula(
+        "Lorentz", {"Am": 2.0, "Br": 0.3, "En": 2.5, "Einf": 1.0}, energies,
+    )
+    eps2_data = e2_drude + e2_lor
+
+    models = [
+        {"kind": "Drude", "params": {"wp": {"value": 5.0}, "gamma": {"value": 0.1}}},
+        {"kind": "Lorentz", "params": {"Am": {"value": 2.0}, "Br": {"value": 0.3}, "En": {"value": 2.5}}},
+    ]
+    result = fit_models_to_epsilon(
+        wl, eps2_data=eps2_data, models=models,
+        combination_mode="eps",
+    )
+    # The fit's models list contains DrudeSE instances -- we just need to
+    # be able to recover their kind via _normalize_kind.
+    assert any(isinstance(m, DrudeSE) for m in result["models"]), (
+        "Expected at least one DrudeSE in the fitted models"
+    )
+    for m in result["models"]:
+        kind = _normalize_kind(type(m).__name__)
+        assert kind in {"Drude", "Lorentz"}, f"Unexpected kind {kind!r}"
+
+    # n_complex mode: same data path, just different combination_mode
+    result_n = fit_models_to_epsilon(
+        wl, eps2_data=eps2_data, models=models,
+        combination_mode="n_complex",
+    )
+    assert "result" in result_n

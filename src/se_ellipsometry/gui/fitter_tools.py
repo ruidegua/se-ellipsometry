@@ -514,9 +514,14 @@ def show_fit_epsilon_dialog(tab) -> None:
 
     def _compute_osc_components(models, result, which):
         """Per-oscillator eps1/eps2 components from fitted params."""
+        from se_ellipsometry.optics.se_epsilon import _normalize_kind
+
         out = []
         for mi, m in enumerate(result["models"]):
-            kind = type(m).__name__
+            # refnx classes sometimes carry a suffix that doesn't match our
+            # canonical kind (e.g. DrudeSE -> Drude). Normalize so the
+            # eps1/eps2 formula dispatch works.
+            kind = _normalize_kind(type(m).__name__)
             m_params = {}
             for pr in result["params"]:
                 if pr["model_idx"] == mi:
@@ -668,8 +673,10 @@ def show_fit_epsilon_dialog(tab) -> None:
                 wl_nm = 1240.0 / np.asarray(energies, dtype=float)
                 n_total = np.zeros_like(energies)
                 k_total = np.zeros_like(energies)
+                from se_ellipsometry.optics.se_epsilon import _normalize_kind
+
                 for mi, m in enumerate(result["models"]):
-                    kind = type(m).__name__
+                    kind = _normalize_kind(type(m).__name__)
                     m_params = {}
                     for pr in result["params"]:
                         if pr["model_idx"] == mi:
@@ -684,8 +691,10 @@ def show_fit_epsilon_dialog(tab) -> None:
                 fit_total_eps1 = _combined.real
                 fit_total_eps2 = _combined.imag
             else:  # 'eps'
+                from se_ellipsometry.optics.se_epsilon import _normalize_kind
+
                 for mi, m in enumerate(result["models"]):
-                    kind = type(m).__name__
+                    kind = _normalize_kind(type(m).__name__)
                     m_params = {}
                     for pr in result["params"]:
                         if pr["model_idx"] == mi:

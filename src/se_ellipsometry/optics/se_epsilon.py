@@ -534,7 +534,30 @@ def _sellmeier_eps2(Am, En, P, Einf, energies_eV):
     return Am * _e ** 2 * P * En / ((_e ** 2 - En ** 2) ** 2 + (P * En) ** 2)
 
 
+# Some refnx / refellips class names carry a suffix that doesn't match our
+# canonical kind string (e.g. our local Drude implementation is a class
+# called `DrudeSE`, but everywhere else in the package the kind is just
+# `'Drude'`). When downstream code recovers the kind via
+# `type(model).__name__` from a fitted result, normalize to the canonical
+# form so `eps2_formula` / `eps1_formula` / `_build_refellips_from_kind_params`
+# can dispatch by a single name.
+_CLASS_NAME_TO_KIND = {
+    "DrudeSE": "Drude",
+}
+
+
+def _normalize_kind(kind_or_class_name: str) -> str:
+    """Map a refnx/refellips class name to our canonical kind string.
+
+    Most class names are already canonical (Lorentz, Gauss, Cauchy,
+    TaucLorentz, Sellmeier) and pass through unchanged. The local
+    `DrudeSE` is the only alias currently mapped.
+    """
+    return _CLASS_NAME_TO_KIND.get(kind_or_class_name, kind_or_class_name)
+
+
 def eps2_formula(kind, params, energies_eV):
+    kind = _normalize_kind(kind)
     if kind == 'Lorentz':
         Am, Br, En, Einf = params['Am'], params['Br'], params['En'], params.get('Einf', 1.0)
         return np.full_like(energies_eV, Einf, dtype=float), _lorentz_eps2(Am, Br, En, Einf, energies_eV)
@@ -569,6 +592,7 @@ def eps1_formula(kind, params, energies_eV):
     real-part contribution from the oscillator plus Einf.
     For Drude, returns einf - wp^2*E^2/(E^4 + gamma^2*E^2).
     """
+    kind = _normalize_kind(kind)
     _m = _build_refellips_from_kind_params(kind, params)
     E = np.asarray(energies_eV, dtype=float)
     wl_nm = 1240.0 / E  # eV -> nm
@@ -585,6 +609,7 @@ def _build_refellips_from_kind_params(kind, params):
     then square.  Matches refellips.CombinedDispersion.complex() convention.
     """
     from refellips import Cauchy, Gauss, Lorentz, Sellmeier, TaucLorentz
+    kind = _normalize_kind(kind)
     if kind == 'Lorentz':
         return Lorentz(Am=params['Am'], Br=params['Br'], En=params['En'],
                       Einf=params.get('Einf', 1.0))
