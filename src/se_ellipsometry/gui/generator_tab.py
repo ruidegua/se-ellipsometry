@@ -138,7 +138,9 @@ class GeneratorTab:
         # Layer stack panel (left) -- set a minimum width so ParamRow
         # value/lb/ub entries don't get truncated. We use a tk.Frame
         # wrapper (which has minsize) around the ttk.Frame content.
-        left_outer = tk.Frame(middle, width=380, height=1)
+        # Match the fit panel's 430 px width so the same row widths fit
+        # comfortably across both panels.
+        left_outer = tk.Frame(middle, width=430, height=1)
         left_outer.pack(side="left", fill="y", padx=4, ipadx=4)
         left_outer.pack_propagate(False)  # honour the explicit width
         left = ttk.Frame(left_outer)
@@ -726,12 +728,14 @@ class GeneratorTab:
         if not path:
             return
         try:
-            e = 1240.0 / self.last_wl
+            # Per user request: only the 4 measurement columns
+            # (wavelength, AOI, Psi, Delta). The energy column is
+            # trivially derived from wavelength and adds noise when
+            # downstream tools re-read the file.
             write_se_csv(
                 path, self.last_wl,
                 np.full_like(self.last_wl, self.last_aoi),
                 self.last_psi, self.last_delta,
-                energy_eV=e,
             )
             messagebox.showinfo("Exported", f"Saved to {path}")
         except Exception as e:

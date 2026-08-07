@@ -525,6 +525,20 @@ def show_fit_epsilon_dialog(tab) -> None:
             use_post_fit_e2 = (fit_total_eps2 is not None) and (result is not None)
             use_post_fit_e1 = (fit_total_eps1 is not None) and (result is not None)
 
+            # Determine combination mode for the LIVE sum curve.
+            # Post-fit uses the values cached from do_fit (already in the
+            # correct combination). Live (no result yet) honours the
+            # current radio button.
+            cm_live = combination_mode_var.get()
+            # Cache the n_complex total so both the eps1 and eps2 panels
+            # use the same numbers without recomputing.
+            n_complex_total: tuple[np.ndarray, np.ndarray] | None = None
+            if (
+                (not use_post_fit_e1 or not use_post_fit_e2)
+                and cm_live == "n_complex"
+            ):
+                n_complex_total = _compute_live_total_n_complex(models, energies)
+
             # ---- eps2 panel ----
             ax_e2.plot(energies, eps2_data, "k.-", ms=3, lw=0.8, label="data eps2")
             total_e2 = np.zeros_like(energies)
@@ -537,6 +551,11 @@ def show_fit_epsilon_dialog(tab) -> None:
                 total_e2 += e2_comp
             if fit_total_eps2 is not None:
                 total_e2 = np.asarray(fit_total_eps2, dtype=float)
+            elif n_complex_total is not None:
+                # Live sum: use n_complex combination (sum of n+ik, then
+                # square). This matches the do_fit n_complex branch and
+                # the legacy SE_GUIFit_v0.9.8 preview.
+                total_e2 = n_complex_total[1]
             ax_e2.plot(
                 energies, total_e2, "r-", lw=1.6,
                 label="fit sum" if fit_total_eps2 is not None else "sum (live)",
@@ -557,6 +576,10 @@ def show_fit_epsilon_dialog(tab) -> None:
                 total_e1 += e1_comp
             if fit_total_eps1 is not None:
                 total_e1 = np.asarray(fit_total_eps1, dtype=float)
+            elif n_complex_total is not None:
+                # Live sum: n_complex combination (cached from the eps2
+                # block above to avoid recomputing).
+                total_e1 = n_complex_total[0]
             ax_e1.plot(
                 energies, total_e1, "r-", lw=1.6,
                 label="fit sum" if fit_total_eps1 is not None else "sum (live)",
@@ -634,6 +657,37 @@ def show_fit_epsilon_dialog(tab) -> None:
             out.append((m["kind"], comp))
         return out
 
+    def _compute_live_total_n_complex(models, energies_arr):
+        """Live total eps1/eps2 using n_complex combination (matches do_fit).
+
+        Returns (eps1_total, eps2_total). For each oscillator we build a
+        refellips-compatible model and sum its n+ik at the wavelengths
+        corresponding to the energies. The total eps = (sum (n+ik))^2.
+
+        If a model can't be built (empty params), its contribution is 0.
+        """
+        wl_nm = 1240.0 / np.asarray(energies_arr, dtype=float)
+        n_total = np.zeros_like(energies_arr, dtype=float)
+        k_total = np.zeros_like(energies_arr, dtype=float)
+        for m in models:
+            flat = {p: pv["value"] for p, pv in m["params"].items()}
+            if not flat:
+                continue
+            try:
+                _m = _build_refellips_model(m["kind"], flat)
+                _n_ik = np.asarray(_m.complex(wl_nm), dtype=np.complex128)
+                n_total += _n_ik.real
+                k_total += _n_ik.imag
+            except Exception:
+                # Fall back to direct eps contribution if n_complex fails
+                # for some reason; this keeps the live preview drawing.
+                _, e2 = eps2_formula(m["kind"], flat, energies_arr)
+                e1 = eps1_formula(m["kind"], flat, energies_arr)
+                n_total += np.sqrt(np.maximum(e1, 1e-30))
+                k_total += np.sqrt(np.maximum(e2, 1e-30))
+        _combined = (n_total + 1j * k_total) ** 2
+        return _combined.real, _combined.imag
+
     def _read_models_from_rows_local():
         models = []
         for o in osc_rows:
@@ -692,16 +746,83 @@ def show_fit_epsilon_dialog(tab) -> None:
     # Plot frame (middle pane)
     plot_frame = ttk.LabelFrame(middle_pane, text="Preview", padding=5)
     plot_frame.pack(fill="both", expand=True)
-    preview_fig_holder: dict = {"fig": None, "canvas": None}
+    preview_fig_holder: dict = {"fig": None, "canvas": None, "toolbar": None}
     # Track size changes so the canvas can refresh on resize (avoids ghosting).
     preview_fig_holder["fig"] = Figure(figsize=(6, 7), dpi=100)
-    preview_fig_holder["canvas"], _ = embed_matplotlib(plot_frame, preview_fig_holder["fig"])
+    preview_fig_holder["canvas"], preview_fig_holder["toolbar"] = embed_matplotlib(
+        plot_frame, preview_fig_holder["fig"],
+    )
 
     def _on_plot_resize(_e):
         with contextlib.suppress(Exception):
             preview_fig_holder["canvas"].draw_idle()
 
     plot_frame.bind("<Configure>", _on_plot_resize)
+
+    # Per-subplot zoom / reset buttons.
+    # The NavigationToolbar (zoom/pan/save/home) above the canvas applies
+    # to the whole figure; these buttons below target just the eps2 axes
+    # (top subplot) so the user can inspect a peak without disturbing the
+    # eps1/residual layout. Implemented as matplotlib Axes methods so
+    # they work regardless of how many redraws have happened.
+    eps2_btn_row = ttk.Frame(plot_frame)
+    eps2_btn_row.pack(side="bottom", fill="x", padx=4, pady=(0, 2))
+
+    def _zoom_eps2():
+        ax_e2 = _find_eps2_axes()
+        if ax_e2 is None:
+            return
+        # Enable rect zoom restricted to ax_e2 by toggling the navigation
+        # mode on the eps2 axes only (mpl 3.x).
+        try:
+            ax_e2.set_navigate(True)
+            ax_e2._pan_start = None  # reset any in-progress pan
+            # Use mpl's built-in zoom: cursor rectangle constrained to
+            # the eps2 axes by clicking on it after pressing the Zoom
+            # button -- but for a one-click 'zoom in' we expand the
+            # current xlim/ylim by a factor. Simple and predictable.
+            x0, x1 = ax_e2.get_xlim()
+            y0, y1 = ax_e2.get_ylim()
+            cx = 0.5 * (x0 + x1)
+            cy = 0.5 * (y0 + y1)
+            new_xw = (x1 - x0) * 0.5
+            new_yw = (y1 - y0) * 0.5
+            ax_e2.set_xlim(cx - new_xw / 2, cx + new_xw / 2)
+            ax_e2.set_ylim(cy - new_yw / 2, cy + new_yw / 2)
+            preview_fig_holder["canvas"].draw_idle()
+        except Exception as e:
+            tab.log(f"  zoom error: {e}")
+
+    def _reset_eps2():
+        ax_e2 = _find_eps2_axes()
+        if ax_e2 is None:
+            return
+        try:
+            ax_e2.autoscale(axis="both")
+            ax_e2.relim()
+            ax_e2.autoscale_view()
+            # Keep x-axis in sync with the other subplots so the shared
+            # x-axis doesn't show a different range below the reset.
+            for other in preview_fig_holder["fig"].axes:
+                if other is not ax_e2:
+                    other.set_xlim(ax_e2.get_xlim())
+            preview_fig_holder["canvas"].draw_idle()
+        except Exception as e:
+            tab.log(f"  reset error: {e}")
+
+    def _find_eps2_axes():
+        """Return the axes whose ylabel is 'ε2' (top subplot)."""
+        for ax in preview_fig_holder["fig"].axes:
+            if ax.get_ylabel() == "ε2":
+                return ax
+        return None
+
+    ttk.Button(
+        eps2_btn_row, text="Zoom ε2 (in)", command=_zoom_eps2,
+    ).pack(side="left", padx=2)
+    ttk.Button(
+        eps2_btn_row, text="Reset ε2 zoom", command=_reset_eps2,
+    ).pack(side="left", padx=2)
 
     # Result box (right pane top) -- multi-line, scrollable
     res_frame = ttk.LabelFrame(right_pane, text="Fit result", padding=4)
