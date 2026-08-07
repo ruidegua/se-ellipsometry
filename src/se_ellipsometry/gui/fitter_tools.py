@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import tkinter as tk
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import numpy as np
 from matplotlib.figure import Figure
@@ -369,6 +369,97 @@ def show_fit_epsilon_dialog(tab) -> None:
 
     ttk.Button(cache_row, text="Cache", command=_do_cache_local).pack(side="left", padx=2)
     ttk.Button(cache_row, text="Reset Cache", command=_do_reset_cache_local).pack(side="left", padx=2)
+
+    # CSV import / export row
+    csv_row = ttk.Frame(left_pane)
+    csv_row.pack(fill="x", padx=4, pady=(1, 2))
+
+    def _do_export_csv_local():
+        """Save current oscillator cards to a CSV file."""
+        from se_ellipsometry.io.csv_oscillators import write_oscillators_csv
+
+        raw = _read_models_from_rows_local()
+        if not raw:
+            messagebox.showinfo("No oscillators", "Add at least one oscillator first.", parent=win)
+            return
+        # The dialog's row format is:
+        #   {"kind": str, "name": str,
+        #    "params": {pname: {"value": val, "vary": v, "bounds": (lb, ub)}}}
+        # write_oscillators_csv expects:
+        #   {"kind": str,
+        #    "params": {pname: val},
+        #    "vary":   {pname: bool},
+        #    "bounds": {pname: (lb, ub)}}
+        models = []
+        for r in raw:
+            params = {p: d["value"] for p, d in r["params"].items()}
+            vary = {p: bool(d["vary"]) for p, d in r["params"].items()}
+            bounds = {p: tuple(d["bounds"]) for p, d in r["params"].items()}
+            models.append({"kind": r["kind"], "params": params, "vary": vary, "bounds": bounds})
+        path = filedialog.asksaveasfilename(
+            title="Export oscillators to CSV",
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+            initialfile="oscillators.csv",
+            parent=win,
+        )
+        if not path:
+            return
+        try:
+            n = write_oscillators_csv(models, path)
+            tab.log(f"  exported {n} oscillator parameter rows -> {path}")
+            messagebox.showinfo(
+                "Export complete",
+                f"Wrote {n} rows for {len(models)} oscillator(s) to:\n{path}",
+                parent=win,
+            )
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e), parent=win)
+
+    def _do_import_csv_local():
+        """Load oscillator cards from a CSV file.
+
+        Each oscillator in the CSV becomes a new card in the dialog
+        with the recorded value / vary / bounds populated.
+        """
+        from se_ellipsometry.io.csv_oscillators import read_oscillators_csv
+
+        path = filedialog.askopenfilename(
+            title="Import oscillators from CSV",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+            parent=win,
+        )
+        if not path:
+            return
+        try:
+            models = read_oscillators_csv(path)
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e), parent=win)
+            return
+        if not models:
+            messagebox.showinfo("Empty CSV", "No oscillator rows found in the file.", parent=win)
+            return
+        # Apply each imported oscillator on top of the existing list
+        # (do not wipe -- user may have built a setup they want to keep).
+        for m in models:
+            add_oscillator_local(m["kind"])
+            row = osc_rows[-1]
+            for pname, pspec in MODEL_PARAM_SPECS[m["kind"]].items():
+                if pname in m["params"] and pname in row["param_states"]:
+                    val_var, vary_var, bnd_var = row["param_states"][pname]
+                    val_var.set(f"{m['params'][pname]:.6g}")
+                    vary_var.set(bool(m["vary"].get(pname, True)))
+                    lb, ub = m["bounds"].get(pname, pspec[1])
+                    bnd_var.set(f"[{lb:.4g},{ub:.4g}]")
+        tab.log(f"  imported {len(models)} oscillator(s) from {path}")
+        _redraw_preview_local()
+
+    ttk.Button(csv_row, text="Export CSV", command=_do_export_csv_local).pack(
+        side="left", padx=2,
+    )
+    ttk.Button(csv_row, text="Import CSV", command=_do_import_csv_local).pack(
+        side="left", padx=2,
+    )
 
     # Oscillator list (scrollable) -- fill remaining vertical space
     list_outer = ttk.LabelFrame(left_pane, text="Oscillators", padding=5)

@@ -71,6 +71,49 @@ def test_ParamRow_roundtrip(tk_root):
 
 
 @pytest.mark.gui
+def test_ParamRow_val_column_stretches(tk_root):
+    """Regression: ParamRow's value column has weight=1 so it grows with parent.
+
+    Before the fix the row's 5 widgets kept their natural widths and any
+    extra horizontal space in the parent sat empty on the right, making
+    fitted values like '0.0123456' visually clip inside narrow entries.
+    The val column now has weight=1 so it can stretch to use the slack.
+    """
+    from se_ellipsometry.gui.shared_widgets import ParamRow
+
+    row = ParamRow(tk_root, "Am", 5.0, (0.0, 200.0))
+    # Column weights: 0=label, 1=val (stretch), 2=lb, 3=ub, 4=vary
+    weights = [row.columnconfigure(i, "weight") for i in range(5)]
+    assert weights == [0, 1, 0, 0, 0], (
+        f"Expected column weights [0, 1, 0, 0, 0]; got {weights}. "
+        "Only the val column should stretch."
+    )
+
+
+@pytest.mark.gui
+def test_DispersionModelCard_param_rows_stretch(tk_root):
+    """Regression: the DispersionModelCard column has weight=1 so rows fill it.
+
+    Cards use fill='x' inside the layer frame, so they receive more
+    horizontal room than their natural width. Without columnconfigure(0,
+    weight=1) the ParamRows sat at natural width and the right side of
+    the card looked like wasted space -- which made entries appear
+    'horizontally incomplete' compared to the rest of the panel.
+    """
+    from se_ellipsometry.gui.shared_widgets import DispersionModelCard
+
+    card = DispersionModelCard(
+        tk_root, kind="Lorentz",
+        on_kind_change=lambda k: None,
+        on_remove=lambda: None,
+    )
+    assert card.columnconfigure(0, "weight") == 1, (
+        "DispersionModelCard column 0 should have weight=1 so ParamRows "
+        "stretch with the card."
+    )
+
+
+@pytest.mark.gui
 @pytest.mark.slow
 def test_SourcePicker_default(tk_root):
     from se_ellipsometry.gui.shared_widgets import SourcePicker
@@ -722,6 +765,54 @@ def test_fitter_tab_layout_separates_fit_panel_from_model_panel(tk_root):
 
 # ---------------------------------------------------------------------------
 # Skip control for headless CI
+# ---------------------------------------------------------------------------
+# CSV oscillator import / export (shared helper)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_import_oscillators_to_layer_replaces_dispersion_models(tk_root):
+    """Regression: import_oscillators_to_layer replaces the layer's models.
+
+    This is the helper used by FitterTab and GeneratorTab to pull
+    oscillators exported by the fit-eps dialog back into the main panel.
+    """
+    import os
+    import tempfile
+
+    from se_ellipsometry.gui.shared_widgets import import_oscillators_to_layer
+
+    sub = layer_substrate(source="model")
+    sub.dispersion_models = [DispersionModel("Cauchy")]
+
+    fd, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        Path(csv_path).write_text(
+            "model_idx,kind,pname,value,vary,lb,ub\n"
+            "1,Drude,wp,9.0,True,0.1,30.0\n"
+            "1,Drude,gamma,0.1,True,0.001,5.0\n"
+            "1,Drude,einf,1.5,False,0.5,20.0\n",
+            encoding="utf-8",
+        )
+        n = import_oscillators_to_layer(sub, csv_path)
+        assert n == 1
+        assert len(sub.dispersion_models) == 1
+        dm = sub.dispersion_models[0]
+        assert dm.kind == "Drude"
+        assert dm.param_dict["wp"].value == 9.0
+        assert dm.param_dict["gamma"].value == 0.1
+        assert dm.param_dict["einf"].value == 1.5
+        # vary False survived
+        assert dm.param_dict["einf"].vary is False
+        assert dm.param_dict["wp"].vary is True
+        # bounds survived (refnx stores Interval, not a plain tuple)
+        bnd = dm.param_dict["wp"].bounds
+        assert (bnd.lb, bnd.ub) == (0.1, 30.0)
+    finally:
+        os.unlink(csv_path)
+
+
 # ---------------------------------------------------------------------------
 
 

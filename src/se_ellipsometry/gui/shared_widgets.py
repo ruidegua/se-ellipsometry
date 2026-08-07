@@ -65,10 +65,24 @@ class ParamRow(ttk.Frame):
 
         # Layout -- wider value/lb/ub so values like '0.012345'
         # don't get truncated. Name column is 5-6 chars (Am, Br, En, ...).
+        # Width budget for the whole row at natural size:
+        #   label 6 + val 11 + lb 9 + ub 9 + vary 5 = 40 chars plus padx.
+        # On a narrow left panel this is the floor; on a wide panel the
+        # val column stretches (column weight) so longer fitted values
+        # stay fully visible instead of clipping at the right edge.
         w_val = 11 if compact else 13
         w_bnd = 9 if compact else 11
+        # Column weights: column 1 (val) stretches when parent has extra
+        # horizontal space; columns 0/2/3/4 keep their natural width.
+        self.columnconfigure(0, weight=0)
+        self.columnconfigure(1, weight=1)  # val: stretches
+        self.columnconfigure(2, weight=0)
+        self.columnconfigure(3, weight=0)
+        self.columnconfigure(4, weight=0)
         ttk.Label(self, text=name, width=6).grid(row=0, column=0, sticky="w", padx=2)
-        ttk.Entry(self, textvariable=self.val_var, width=w_val).grid(row=0, column=1, padx=2)
+        ttk.Entry(
+            self, textvariable=self.val_var, width=w_val,
+        ).grid(row=0, column=1, padx=2, sticky="ew")
         ttk.Entry(self, textvariable=self.lb_var, width=w_bnd).grid(row=0, column=2, padx=2)
         ttk.Entry(self, textvariable=self.ub_var, width=w_bnd).grid(row=0, column=3, padx=2)
         ttk.Checkbutton(self, text="vary", variable=self.vary_var).grid(row=0, column=4, padx=2)
@@ -144,9 +158,11 @@ class DispersionModelCard(ttk.LabelFrame):
         self._on_param_change = on_param_change
         self._syncing_to_gui = False  # v0.4.1 debounce
 
-        # Top row: kind + remove
+        # Top row: kind + remove (kind Combobox stretches, Remove stays fixed)
         top = ttk.Frame(self)
         top.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
+        top.columnconfigure(0, weight=1)  # kind Combobox column stretches
+        top.columnconfigure(1, weight=0)  # Remove button column fixed
         self.kind_var = tk.StringVar(value=kind)
         kind_cb = ttk.Combobox(
             top,
@@ -155,7 +171,7 @@ class DispersionModelCard(ttk.LabelFrame):
             state="readonly",
             width=12,
         )
-        kind_cb.grid(row=0, column=0, padx=2)
+        kind_cb.grid(row=0, column=0, padx=2, sticky="ew")
         kind_cb.bind(
             "<<ComboboxSelected>>",
             lambda *_: on_kind_change(self.kind_var.get()),
@@ -172,6 +188,11 @@ class DispersionModelCard(ttk.LabelFrame):
             if isinstance(child, ParamRow):
                 child.destroy()
         self._param_rows.clear()
+        # Let the param rows stretch with the card so the val entry gets
+        # more room on a wide card (and stays visible end-to-end on a
+        # narrow one). The card sits inside a fill="x" container, so we
+        # usually get extra horizontal space.
+        self.columnconfigure(0, weight=1)
         # Build from preset
         preset = DISPERSION_PRESETS.get(self.kind, {})
         for i, (pname, (val, bounds)) in enumerate(preset.items()):
@@ -333,6 +354,58 @@ def pick_save_path(parent: tk.Misc, default_name: str = "out.csv") -> str | None
         filetypes=[("CSV files", "*.csv"), ("DAT files", "*.dat"), ("All files", "*.*")],
     )
     return path if path else None
+
+
+def pick_oscillator_csv(parent: tk.Misc) -> str | None:
+    """File dialog for selecting an oscillator CSV to import.
+
+    Returns the chosen path, or None if the user cancelled.
+    """
+    path = filedialog.askopenfilename(
+        parent=parent,
+        title="Import oscillators from CSV",
+        filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+    )
+    return path if path else None
+
+
+def import_oscillators_to_layer(layer: Layer, csv_path: str | Path) -> int:
+    """Replace a layer's dispersion_models with oscillators from a CSV file.
+
+    The CSV (long format: model_idx,kind,pname,value,vary,lb,ub) is read by
+    `se_ellipsometry.io.csv_oscillators.read_oscillators_csv`. Each
+    returned model becomes a new DispersionModel on the layer, with
+    values / vary / bounds populated from the CSV.
+
+    Designed to be called from the main fit/generator panels to copy
+    oscillators from the epsilon-fit dialog back into a stack layer.
+
+    Returns the number of oscillators imported.
+    """
+    from se_ellipsometry.core.layer import DispersionModel
+    from se_ellipsometry.io.csv_oscillators import read_oscillators_csv
+
+    models = read_oscillators_csv(csv_path)
+    new_dms: list[DispersionModel] = []
+    for m in models:
+        dm = DispersionModel(m["kind"])
+        for pname, val in m["params"].items():
+            if pname in dm.param_dict:
+                dm.param_dict[pname].value = float(val)
+            if pname in m["vary"] and pname in dm.param_dict:
+                dm.param_dict[pname].vary = bool(m["vary"][pname])
+            if pname in m["bounds"] and pname in dm.param_dict:
+                # refnx Parameter.bounds may be an Interval object or a
+                # plain (lb, ub) tuple -- coerce to a tuple.
+                bnd = m["bounds"][pname]
+                if hasattr(bnd, "lb") and hasattr(bnd, "ub"):
+                    lb, ub = float(bnd.lb), float(bnd.ub)
+                else:
+                    lb, ub = float(bnd[0]), float(bnd[1])
+                dm.param_dict[pname].bounds = (lb, ub)
+        new_dms.append(dm)
+    layer.dispersion_models = new_dms
+    return len(new_dms)
 
 
 # ---------------------------------------------------------------------------
