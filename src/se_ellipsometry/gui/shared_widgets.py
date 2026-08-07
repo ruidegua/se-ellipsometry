@@ -251,7 +251,7 @@ def embed_matplotlib(parent: tk.Misc, figure: Figure) -> tuple[FigureCanvasTkAgg
 
 def make_scrollable_frame(
     parent: tk.Misc,
-) -> tuple[ttk.Frame, tk.Text, ttk.Scrollbar]:
+) -> tuple[ttk.Frame, ttk.Scrollbar]:
     """Create a vertically-scrollable container inside parent.
 
     Returns
@@ -259,37 +259,60 @@ def make_scrollable_frame(
     inner : ttk.Frame
         Put your widgets in this frame; they will scroll when the content
         overflows the visible area.
-    text : tk.Text
-        The underlying Text widget (kept disabled; only used for scrolling).
     scrollbar : ttk.Scrollbar
-        The vertical scrollbar widget.
+        The vertical scrollbar widget. The caller may pack this however
+        they like; typically it's `pack(side="right", fill="y")` next to
+        `inner.pack(side="left", fill="both", expand=True)`.
 
     Implementation
     --------------
-    Uses Text + window_create to embed a ttk.Frame. Text natively tracks
-    the height of its embedded windows, so the scrollregion updates
-    automatically. (We previously tried Canvas + create_window but ttk.Frame
-    inside a Canvas window does not propagate its child height, so the
-    scrollregion stayed at "0 0 1 1" and the scrollbar never moved.)
+    Uses a tk.Canvas + tk.Frame (NOT ttk.Frame) for the viewport. Canvas
+    tracks the scrollregion via `bbox('all')`, which we update on every
+    `<Configure>` event on the inner frame so the scrollbar reflects the
+    current content height. The previous Text+window_create approach
+    worked but hid the scrollbar visually (borderless Text widget, 17 px
+    default scrollbar -- easy to miss). The Canvas approach gives us a
+    visible border around the scroll area and a proper scrollbar that
+    we can style.
     """
     container = ttk.Frame(parent)
-    # `takefocus=0` so the Text doesn't steal keyboard focus from the
-    # embedded frame's Entry widgets.
-    text = tk.Text(
-        container, wrap="none", height=20, width=40, takefocus=0,
-        highlightthickness=0, borderwidth=0,
+    # Use a tk.Canvas (not ttk.Canvas) so it accepts the scrollbar
+    # border without theming surprises.
+    canvas = tk.Canvas(
+        container,
+        highlightthickness=1,        # 1 px border so the scroll area
+                                     # is visually distinct from the
+                                     # surrounding widgets
+        highlightbackground="#888888",
+        borderwidth=0,
+        takefocus=0,
     )
-    scrollbar = ttk.Scrollbar(container, orient="vertical", command=text.yview)
-    text.configure(yscrollcommand=scrollbar.set)
-    text.pack(side="left", fill="both", expand=True)
+    scrollbar = ttk.Scrollbar(
+        container, orient="vertical", command=canvas.yview,
+    )
+    canvas.configure(yscrollcommand=scrollbar.set)
+    canvas.pack(side="left", fill="both", expand=True)
     scrollbar.pack(side="right", fill="y")
 
-    inner = ttk.Frame(text)
-    # Embed at the very first character position.
-    text.window_create("1.0", window=inner)
-    # Disable editing so the Text doesn't accept keyboard input (we only
-    # want it to act as a scrollable viewport).
-    text.configure(state="disabled")
+    # Use tk.Frame (not ttk.Frame) so its child widgets propagate their
+    # preferred height correctly when the Canvas recomputes bbox('all').
+    inner = tk.Frame(canvas, takefocus=0)
+    window_id = canvas.create_window(
+        0, 0, window=inner, anchor="nw",
+    )
+
+    def _on_inner_configure(_event):
+        # Inner frame content changed size -- update scrollregion so the
+        # scrollbar reflects the new content extent.
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+    def _on_canvas_configure(event):
+        # Canvas resized -- keep the inner frame as wide as the canvas so
+        # widgets that want fill="x" actually expand to fill.
+        canvas.itemconfigure(window_id, width=event.width)
+
+    inner.bind("<Configure>", _on_inner_configure)
+    canvas.bind("<Configure>", _on_canvas_configure)
 
     # Mouse wheel scrolling (Windows / macOS / Linux)
     def _on_mousewheel(event):
@@ -298,23 +321,24 @@ def make_scrollable_frame(
         elif event.num == 5:  # Linux scroll down
             delta = 1
         else:
+            # Windows / macOS: positive delta = scroll up
             delta = -1 if event.delta > 0 else 1
-        text.yview_scroll(delta, "units")
+        canvas.yview_scroll(delta, "units")
 
     def _bind_wheel(_event):
-        text.bind_all("<MouseWheel>", _on_mousewheel)
-        text.bind_all("<Button-4>", _on_mousewheel)
-        text.bind_all("<Button-5>", _on_mousewheel)
+        canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        canvas.bind_all("<Button-4>", _on_mousewheel)
+        canvas.bind_all("<Button-5>", _on_mousewheel)
 
     def _unbind_wheel(_event):
-        text.unbind_all("<MouseWheel>")
-        text.unbind_all("<Button-4>")
-        text.unbind_all("<Button-5>")
+        canvas.unbind_all("<MouseWheel>")
+        canvas.unbind_all("<Button-4>")
+        canvas.unbind_all("<Button-5>")
 
-    text.bind("<Enter>", _bind_wheel)
-    text.bind("<Leave>", _unbind_wheel)
+    canvas.bind("<Enter>", _bind_wheel)
+    canvas.bind("<Leave>", _unbind_wheel)
 
-    return inner, text, scrollbar
+    return inner, scrollbar
 
 
 __all__ = [

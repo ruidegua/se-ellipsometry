@@ -232,11 +232,13 @@ class FitterTab:
         ).pack(side="left", padx=2)
         ttk.Button(add_row, text="- Remove", command=self._on_remove_layer).pack(side="left", padx=2)
 
-        # Scrollable layer stack
-        self.layer_panel, _layer_text, _layer_scrollbar = make_scrollable_frame(model_frame)
-        self.layer_panel_container = _layer_text.master
+        # Scrollable layer stack (Canvas + Frame + Scrollbar with visible border)
+        self.layer_panel, _layer_scrollbar = make_scrollable_frame(model_frame)
+        # make_scrollable_frame packs its own children; we don't need to
+        # pack the returned inner frame -- the function already did it
+        # via canvas.pack(side="left", fill="both", expand=True).
+        self.layer_panel_container = _layer_scrollbar.master
         self.layer_panel_container.pack(side="top", fill="both", expand=True, padx=2, pady=2)
-        self.layer_panel.pack(fill="x")
 
         gen_row = ttk.Frame(model_frame)
         gen_row.pack(fill="x", pady=(4, 2))
