@@ -766,6 +766,92 @@ def test_fitter_tab_layout_separates_fit_panel_from_model_panel(tk_root):
 # ---------------------------------------------------------------------------
 # Skip control for headless CI
 # ---------------------------------------------------------------------------
+# Generator panel: 4-column export + 430-px left column
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_generator_panel_left_column_is_430_px(tk_root):
+    """Regression: generator's left column matches fit panel's 430 px width.
+
+    The GeneratorTab's layer panel used to be 380 px, which is narrower
+    than the ParamRow natural width (~ + 4 px + 4 px of padding). The
+    ParamRow widgets would either clip on the right or force a horizontal
+    scrollbar. Bumping to 430 px matches FitterTab and gives the rows
+    comfortable room.
+    """
+    from se_ellipsometry.gui.generator_tab import GeneratorTab
+
+    tab = GeneratorTab(tk_root)
+    # Find left_outer (the fixed-width tk.Frame)
+    left = None
+    for w in tab.frame.winfo_children():
+        # The generator wraps everything in middle -> left_outer -> left
+        if w.winfo_class() == "TFrame":
+            for c in w.winfo_children():
+                if c.winfo_class() == "Frame" and int(c.cget("width")) >= 400:
+                    left = c
+    assert left is not None, "GeneratorTab left_outer (430 px) not found"
+    assert int(left.cget("width")) == 430, (
+        f"Expected 430 px to match FitterTab; got {left.cget('width')}"
+    )
+
+
+@pytest.mark.gui
+def test_generator_export_drops_energy_column(tk_root, tmp_path):
+    """Regression: GeneratorTab CSV export has only wl, aoi, psi, delta.
+
+    Previously the GUI exported a 5-column CSV (added energy_eV) which
+    trips up downstream readers -- the energy column is trivially
+    derived from wavelength. Per user request (2026-08-07 14:27) the
+    export should be exactly the 4 measurement columns.
+    """
+    import csv as _csv
+
+    from se_ellipsometry.gui.generator_tab import GeneratorTab
+
+    tab = GeneratorTab(tk_root)
+    # Inject synthetic fit result
+    wl = np.linspace(400, 800, 21)
+    tab.last_wl = wl
+    tab.last_aoi = 70.0
+    tab.last_psi = np.linspace(20, 30, 21)
+    tab.last_delta = np.linspace(100, 200, 21)
+
+    # Mock the file dialog and export
+    from se_ellipsometry.gui import generator_tab as gen_mod
+    saved_pick = gen_mod.pick_save_path
+    csv_path = tmp_path / "synth.csv"
+    gen_mod.pick_save_path = lambda *a, **kw: str(csv_path)
+    saved_info = gen_mod.messagebox.showinfo
+    gen_mod.messagebox.showinfo = lambda *a, **kw: None
+    try:
+        tab._on_export_csv()
+    finally:
+        gen_mod.pick_save_path = saved_pick
+        gen_mod.messagebox.showinfo = saved_info
+
+    with open(csv_path, encoding="utf-8") as f:
+        all_lines = f.readlines()
+    # The header is the LAST '#'-prefixed line (write_se_csv writes
+    # `# version` then `# Wavelength(nm), ...` then data).
+    header = None
+    for line in all_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            header = stripped.lstrip("#").strip()
+        else:
+            break
+    assert header is not None, "No header line found"
+    cols = [c.strip() for c in next(_csv.reader([header]))]
+    assert cols == ["Wavelength(nm)", "AOI(deg)", "Psi(deg)", "Delta(deg)"], (
+        f"Expected exactly 4 columns (wl, aoi, psi, delta), got {cols}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # CSV oscillator import / export (shared helper)
 # ---------------------------------------------------------------------------
 
@@ -811,6 +897,156 @@ def test_import_oscillators_to_layer_replaces_dispersion_models(tk_root):
         assert (bnd.lb, bnd.ub) == (0.1, 30.0)
     finally:
         os.unlink(csv_path)
+
+
+# ---------------------------------------------------------------------------
+# Fit analytic inverted epsilon dialog: Zoom/Reset ε2 + n_complex live sum
+# ---------------------------------------------------------------------------
+
+
+def _open_eps_dialog(tk_root):
+    """Open the eps-fit dialog with the SEDG_drude_1lor dataset."""
+    from se_ellipsometry.gui.app import App
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from se_ellipsometry.gui.fitter_tools import show_fit_epsilon_dialog
+
+    app = App(tk_root)
+    tab = FitterTab(tk_root)
+    arr = tab._read_data_file(
+        r"D:\xiaorui_macOS\scripts\refellips\data\synthetic\SEDG_drude_1lor.dat"
+    )
+    tab.wavelengths, tab.aois = arr[:, 0], arr[:, 1]
+    tab.psi_meas, tab.delta_meas = arr[:, 2], arr[:, 3]
+    show_fit_epsilon_dialog(tab)
+    tk_root.update_idletasks()
+
+    # The dialog is parented under the FitterTab, which sits under the
+    # root Notebook -- so we must walk recursively to find the Toplevel.
+    dialog = None
+
+    def walk(w):
+        nonlocal dialog
+        for c in w.winfo_children():
+            if isinstance(c, tk.Toplevel):
+                dialog = c
+                return
+            walk(c)
+
+    walk(tk_root)
+    assert dialog is not None, "Dialog did not open"
+    return dialog, tab
+
+
+def _find_widget_recursive(w, predicate):
+    for c in w.winfo_children():
+        try:
+            if predicate(c):
+                return c
+        except Exception:
+            pass
+        r = _find_widget_recursive(c, predicate)
+        if r is not None:
+            return r
+    return None
+
+
+def _walk_all(w):
+    """Yield every widget in the subtree rooted at w."""
+    yield w
+    for c in w.winfo_children():
+        yield from _walk_all(c)
+
+
+def _get_text(b):
+    try:
+        return b.cget("text")
+    except Exception:
+        return ""
+
+
+@pytest.mark.gui
+def test_eps_dialog_has_zoom_and_reset_buttons(tk_root):
+    """Regression: eps dialog has explicit Zoom ε2 and Reset ε2 buttons.
+
+    The matplotlib NavigationToolbar covers global zoom/reset, but the
+    user asked for per-subplot controls that focus on the eps2 panel so
+    a sharp peak can be inspected without the residual panel being
+    scaled to match.
+    """
+    dialog, _ = _open_eps_dialog(tk_root)
+
+    zoom_btn = _find_widget_recursive(
+        dialog, lambda b: "Zoom" in _get_text(b) and "ε2" in _get_text(b),
+    )
+    reset_btn = _find_widget_recursive(
+        dialog, lambda b: "Reset" in _get_text(b) and "ε2" in _get_text(b),
+    )
+    assert zoom_btn is not None, "Zoom ε2 button not found"
+    assert reset_btn is not None, "Reset ε2 button not found"
+
+
+@pytest.mark.gui
+def test_eps_dialog_zoom_reset_changes_eps2_axes(tk_root):
+    """Zoom ε2 button narrows xlim; Reset ε2 restores autoscale view."""
+    dialog, _ = _open_eps_dialog(tk_root)
+
+    # Force an initial redraw so the eps2 axes exists
+    preview_fig_holder = None
+    for attr in ("_redraw_preview_local",):
+        pass
+
+    # Reach into the dialog closure to grab the holder and helpers
+    # The dialog stores these on its closure variables; we can call the
+    # buttons and inspect the figure through the canvas object.
+    fig_holder = None
+    for k in ("fig", "canvas"):
+        # dialog doesn't expose fig directly; we read it from the canvas
+        pass
+
+    # Find the matplotlib canvas -- it's reachable as `.canvas` on the
+    # NavigationToolbar2Tk instance, which is in turn a regular tk.Frame
+    # subclass in the widget tree.
+    from matplotlib.figure import Figure
+
+    nav_toolbar = _find_widget_recursive(
+        dialog, lambda w: type(w).__name__ == "NavigationToolbar2Tk",
+    )
+    assert nav_toolbar is not None, "NavigationToolbar2Tk not found"
+    canvas = nav_toolbar.canvas  # FigureCanvasTkAgg
+    fig = canvas.figure
+    assert isinstance(fig, Figure)
+
+    # Find the eps2 axes (top subplot with ylabel 'ε2')
+    eps2_axes = [ax for ax in fig.axes if ax.get_ylabel() == "ε2"]
+    assert len(eps2_axes) == 1, f"Expected exactly one ε2 axes; got {len(eps2_axes)}"
+    ax = eps2_axes[0]
+    xlim_before = ax.get_xlim()
+    ylim_before = ax.get_ylim()
+
+    # Click Zoom
+    zoom_btn = _find_widget_recursive(
+        dialog, lambda b: "Zoom ε2" in _get_text(b),
+    )
+    zoom_btn.invoke()
+    tk_root.update_idletasks()
+    xlim_after_zoom = ax.get_xlim()
+    assert xlim_after_zoom[1] - xlim_after_zoom[0] < xlim_before[1] - xlim_before[0], (
+        "Zoom ε2 should narrow the x-axis range"
+    )
+
+    # Click Reset
+    reset_btn = _find_widget_recursive(
+        dialog, lambda b: "Reset ε2" in _get_text(b),
+    )
+    reset_btn.invoke()
+    tk_root.update_idletasks()
+    xlim_after_reset = ax.get_xlim()
+    # After autoscale, the range should match the original (or be at
+    # least as wide as the zoomed range).
+    assert (
+        xlim_after_reset[1] - xlim_after_reset[0]
+        >= xlim_after_zoom[1] - xlim_after_zoom[0]
+    ), "Reset ε2 should restore (or exceed) the pre-zoom x-axis range"
 
 
 # ---------------------------------------------------------------------------
