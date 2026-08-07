@@ -98,6 +98,19 @@ src/se_ellipsometry/
 └── cli/         python -m se_ellipsometry
 ```
 
+## Documentation
+
+| Doc                                              | What it covers                                                          |
+| ------------------------------------------------ | ----------------------------------------------------------------------- |
+| **[tutorials.md](docs/tutorials.md)**            | **Start here.** End-to-end install + Python / GUI / CLI walkthrough.    |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md)          | Layered design, dependency rules, data flow.                            |
+| [api.md](docs/api.md)                            | Module-by-module API reference.                                          |
+| [fitting.md](docs/fitting.md)                    | `FitResult` schema, multi-start knobs, fast vs DE path.                 |
+| [inversion.md](docs/inversion.md)                | Analytic Ψ,Δ → n,k,ε inversion; Δ-sign detection; bare-sub vs film.    |
+| [dispersion_models.md](docs/dispersion_models.md)| Cauchy / Sellmeier / Lorentz / Gauss / TaucLorentz / Drude reference.   |
+| [ema_methods.md](docs/ema_methods.md)            | Maxwell-Garnett / Bruggeman / Linear mixing.                           |
+| [ROADMAP.md](docs/ROADMAP.md)                    | Phased extraction log + post-1.0 plans.                                |
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
