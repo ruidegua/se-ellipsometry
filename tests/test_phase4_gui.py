@@ -150,6 +150,102 @@ def test_render_diagram_matplotlib_produces_png(tk_root):
         assert path.stat().st_size > 0
 
 
+@pytest.mark.gui
+@pytest.mark.slow
+def test_stack_diagram_no_vertical_stem_under_arrow(tk_root):
+    """Regression: incoming light arrow has NO vertical stem.
+
+    Before the fix the diagram drew a vertical line from above the stack
+    down to the surface, plus a short oblique arrow at the end -- it
+    looked like a 'T' with the arrow at the bottom. The clean reading
+    is a single oblique arrow with the arrowhead at the surface.
+    """
+    from se_ellipsometry.gui.stack_diagram import draw_stack_diagram
+
+    canvas = tk.Canvas(tk_root, width=300, height=240, bg="white")
+    sub = layer_substrate(source="model")
+    sub.dispersion_models = [DispersionModel("Cauchy")]
+    mid = Layer(name="film", source="model")
+    mid.dispersion_models = [DispersionModel("Cauchy")]
+    mid.thickness = 200.0
+    draw_stack_diagram(canvas, [sub, mid, layer_air()])
+
+    # Walk every item on the canvas
+    red_lines = []
+    for item_id in canvas.find_all():
+        if canvas.type(item_id) != "line":
+            continue
+        try:
+            fill = canvas.itemcget(item_id, "fill")
+        except tk.TclError:
+            continue
+        if fill == "red":
+            red_lines.append((canvas.coords(item_id), canvas.itemcget(item_id, "arrow")))
+
+    assert len(red_lines) == 1, (
+        f"Expected exactly 1 red line (the oblique arrow); got {len(red_lines)}. "
+        "A vertical stem would add a 2nd red line."
+    )
+    (x0, y0, x1, y1), arrow = red_lines[0]
+    assert arrow == "last", f"Arrowhead should be at end; arrow={arrow!r}"
+    # The arrow must be oblique -- not vertical. At default AOI 70 deg,
+    # dx (horizontal) should exceed dy (vertical).
+    dx = abs(x1 - x0)
+    dy = abs(y1 - y0)
+    assert dx > 0 and dy > 0, (
+        f"Arrow must be oblique; got dx={dx}, dy={dy}. "
+        "A pure vertical line (dx=0) would mean the stem was kept."
+    )
+    assert dx > dy, (
+        f"At AOI=70 deg the arrow should be more horizontal than vertical; "
+        f"got dx={dx}, dy={dy}."
+    )
+
+
+@pytest.mark.gui
+@pytest.mark.slow
+def test_stack_diagram_uses_larger_layer_font(tk_root):
+    """Regression: layer labels use the larger font (11pt), not the old 8pt.
+
+    Bigger font makes each layer easy to read at a glance; the canvas
+    height was also bumped (240 px) to keep the layout from collapsing.
+    """
+    from se_ellipsometry.gui.stack_diagram import DEFAULT_CANVAS, draw_stack_diagram
+
+    canvas = tk.Canvas(tk_root, width=300, height=240, bg="white")
+    sub = layer_substrate(source="model")
+    sub.dispersion_models = [DispersionModel("Cauchy")]
+    mid = Layer(name="film", source="model")
+    mid.dispersion_models = [DispersionModel("Cauchy")]
+    mid.thickness = 200.0
+    draw_stack_diagram(canvas, [sub, mid, layer_air()])
+
+    expected_font_size = DEFAULT_CANVAS["font"][1]  # 11
+    layer_texts = []
+    for item_id in canvas.find_all():
+        if canvas.type(item_id) != "text":
+            continue
+        try:
+            text = canvas.itemcget(item_id, "text")
+            fill = canvas.itemcget(item_id, "fill")
+        except tk.TclError:
+            continue
+        # 'light (Xdeg)' is red; layer labels use default fill (black).
+        if fill == "red":
+            continue
+        layer_texts.append((text, canvas.itemcget(item_id, "font")))
+
+    # Expect at least substrate (semi-inf), middle (film + thickness), air.
+    assert len(layer_texts) >= 3, (
+        f"Expected >=3 layer labels (sub/mid/air), got {len(layer_texts)}"
+    )
+    for text, font in layer_texts:
+        assert str(expected_font_size) in font, (
+            f"Layer label {text!r} font={font!r} does not contain "
+            f"size {expected_font_size}."
+        )
+
+
 # ---------------------------------------------------------------------------
 # generator_tab
 # ---------------------------------------------------------------------------

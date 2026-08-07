@@ -220,7 +220,7 @@ class FitterTab:
         model_frame.pack(fill="both", expand=True, pady=2)
 
         self.diagram_canvas = tk.Canvas(
-            model_frame, width=300, height=150, bg="white",
+            model_frame, width=300, height=240, bg="white",
             highlightthickness=1, highlightbackground="gray",
         )
         self.diagram_canvas.pack(side="top", fill="x", padx=2, pady=2)

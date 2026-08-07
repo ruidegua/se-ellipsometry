@@ -46,13 +46,18 @@ SOURCE_COLORS = {
 
 DEFAULT_CANVAS = {
     "width": 260,
-    "height": 220,
-    "top_pad": 18,
-    "bot_pad": 18,
-    "min_h": 6,
-    "max_h": 80,
+    "height": 240,
+    "top_pad": 26,
+    "bot_pad": 16,
+    "min_h": 16,
+    "max_h": 90,
     "side_pad": 6,
-    "font": ("TkDefaultFont", 8),
+    "font": ("TkDefaultFont", 11),
+    "light_font": ("TkDefaultFont", 9, "bold"),
+    # Length (px) of the incoming-light arrow drawn above the stack.
+    # Single arrow (no vertical stem) at the configured AOI.
+    "arrow_length": 22,
+    "arrow_width": 2,
 }
 
 
@@ -142,43 +147,43 @@ def draw_stack_diagram(canvas: tk.Canvas, layers: list[Layer]) -> None:
             )
         y += layer_h
 
-    # Top: incoming light arrow (oblique incidence, 45 deg from vertical).
-    # Read AOI from the topmost layer parameter (default 70 deg).
-    # tk Canvas arrows are vertical; emulate oblique by drawing
-    # a short diagonal line and a vertical stem so the result
-    # visually reads as 'light at an angle'.
+    # Top: incoming light arrow at the configured AOI.
+    # Single oblique arrow (no vertical stem) so the diagram reads
+    # as 'light coming in from above at an angle' with one clean line.
     cx = side_pad + avail_w / 2
     _aoi_deg = 70.0  # default if no topbar info
     with contextlib.suppress(Exception):
         # If a topbar exists, use its AOI (set by GeneratorTab / FitterTab)
         _aoi_deg = float(canvas.master.master.master.aoi_var.get())
     import math
-    # Theta is measured from the substrate normal. The arrow points
-    # down into the stack. dx = sin(theta) * length, dy = cos(theta) * length.
+    # AOI is measured from the substrate normal (vertical). The arrow
+    # direction (going DOWN into the stack from upper-left to surface)
+    # has components (sin(theta), cos(theta)).
     _aoi_rad = math.radians(_aoi_deg)
-    _length = 18.0
+    _length = DEFAULT_CANVAS["arrow_length"]
     _dx = math.sin(_aoi_rad) * _length
     _dy = math.cos(_aoi_rad) * _length
-    # Vertical stem from above the canvas down to where the
-    # diagonal 'rays' enter the stack, then the diagonal arrow
-    # travels that final segment at the chosen angle.
-    stem_top_y = top_pad - 18
-    cx - _dx * 0.5  # entry point is half-way through
-    entry_y = top_pad - 4
-    canvas.create_line(cx, stem_top_y, cx, entry_y, fill='red', width=2)
+    # Tip is at the stack surface, slightly above the rectangles so the
+    # arrowhead doesn't overlap them. Tail extends upward and to the
+    # left along the ray direction.
+    entry_y = top_pad - 6
+    tail_x = cx - _dx
+    tail_y = entry_y - _dy
     canvas.create_line(
+        tail_x, tail_y,
         cx, entry_y,
-        cx + _dx, entry_y + _dy,
         arrow="last",
         fill='red',
-        width=2,
+        width=DEFAULT_CANVAS["arrow_width"],
     )
+    # 'light (Xdeg)' label sits to the right of the arrow midpoint so
+    # it stays clear of both the arrow and the layer rectangles.
     canvas.create_text(
-        cx + 12,
-        stem_top_y + 2,
+        cx + 6,
+        entry_y - 2,
         text=f"light ({_aoi_deg:.0f}°)",
         anchor='w',
-        font=DEFAULT_CANVAS['font'],
+        font=DEFAULT_CANVAS["light_font"],
         fill='red',
     )
 
@@ -197,10 +202,10 @@ def render_diagram_matplotlib(layers: list[Layer], fig_path: str) -> None:
     ax_h = 10.0
     for L in render_order:
         if L.is_ambient or L.is_substrate:
-            h = 0.5
+            h = 0.7
         else:
             t = float(L.thickness or 1.0)
-            h = 0.5 + (t / max_thick) * (ax_h - 1.0)
+            h = 0.7 + (t / max_thick) * (ax_h - 1.4)
         color = SOURCE_COLORS.get(L.source, "#cccccc")
         if L.is_substrate:
             color = SOURCE_COLORS["substrate"]
@@ -212,8 +217,12 @@ def render_diagram_matplotlib(layers: list[Layer], fig_path: str) -> None:
         ax.add_patch(rect)
         label = L.name
         if not L.is_ambient and not L.is_substrate:
-            label += f"\n{L.thickness:.0f} A"
-        ax.text(0.5, y + h / 2, label, ha="center", va="center", fontsize=8)
+            label += f"\n{L.thickness:.0f} \u00c5"
+        ax.text(
+            0.5, y + h / 2, label,
+            ha="center", va="center",
+            fontsize=11, fontweight="normal",
+        )
         y += h
     ax.set_xlim(0, 1)
     ax.set_ylim(0, y + 1)
