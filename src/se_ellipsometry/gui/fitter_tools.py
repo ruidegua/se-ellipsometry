@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import numpy as np
 from matplotlib.figure import Figure
+import matplotlib.patches
 
 from se_ellipsometry.gui.shared_widgets import embed_matplotlib, pick_save_path
 
@@ -514,8 +515,21 @@ def show_fit_epsilon_dialog(tab) -> None:
             fig.clear()
             colors = ["C0", "C1", "C2", "C3", "C4", "C5"]
             ax_e2 = fig.add_subplot(311)
-            ax_e1 = fig.add_subplot(312, sharex=ax_e2)
-            ax_r = fig.add_subplot(313, sharex=ax_e2)
+            # We deliberately do NOT sharex between eps2 and eps1/residual.
+            # The user wants rubber-band zoom on eps2 to leave eps1 and
+            # residual untouched. Sharing would propagate the new xlim
+            # to siblings. We manually align xlim after each redraw.
+            ax_e1 = fig.add_subplot(312)
+            ax_r = fig.add_subplot(313)
+            # Default xlim alignment: eps1 and residual mirror eps2.
+            if _zoom_eps2_state.get("applied", False):
+                # User has zoomed eps2 before -- preserve that view.
+                ax_e1.set_xlim(ax_e2.get_xlim())
+                ax_r.set_xlim(ax_e2.get_xlim())
+            # Re-wire rubber-band zoom events on the NEW eps2 axes; the
+            # old connection IDs are stale because fig.clear() destroyed
+            # the old axes objects. _connect_eps2_zoom is idempotent.
+            _connect_eps2_zoom(ax_e2)
             # Don't re-set figsize here -- forcing 7x7.5 inches on every
             # redraw leaves the old pixels in the canvas when the widget
             # resizes, producing visible "ghost" duplicates. The initial
@@ -759,39 +773,175 @@ def show_fit_epsilon_dialog(tab) -> None:
 
     plot_frame.bind("<Configure>", _on_plot_resize)
 
-    # Per-subplot zoom / reset buttons.
+    # Per-subplot zoom / reset buttons for the ε2 panel.
+    #
     # The NavigationToolbar (zoom/pan/save/home) above the canvas applies
-    # to the whole figure; these buttons below target just the eps2 axes
-    # (top subplot) so the user can inspect a peak without disturbing the
-    # eps1/residual layout. Implemented as matplotlib Axes methods so
-    # they work regardless of how many redraws have happened.
+    # to the WHOLE figure -- it would zoom eps1 and residual along with
+    # eps2, which the user doesn't want. So we implement a separate
+    # rubber-band zoom that:
+    #   - captures mouse events ONLY on the eps2 axes (via event filter),
+    #   - leaves eps1 / residual xlim/ylim untouched on release,
+    #   - has a Reset button to restore eps2's autoscale view.
+    #
+    # We connect the events on the eps2 axes after every redraw
+    # (in `_redraw_preview_local` below) so they survive fig.clear().
     eps2_btn_row = ttk.Frame(plot_frame)
     eps2_btn_row.pack(side="bottom", fill="x", padx=4, pady=(0, 2))
 
-    def _zoom_eps2():
+    # Mutable state shared between the button callbacks and the
+    # matplotlib event handlers. Stored on the closure so callbacks and
+    # event handlers see the same dict.
+    _zoom_eps2_state: dict = {
+        "active": False,         # button toggled this mode on
+        "start": None,           # (xdata, ydata) at button_press
+        "rect": None,            # matplotlib Rectangle patch during drag
+        "applied": False,        # True after a successful rubber-band zoom
+        "cid_press": None,       # matplotlib connection ids
+        "cid_release": None,
+        "cid_motion": None,
+    }
+    _zoom_eps2_status_var = tk.StringVar(value="")  # shows "ε2 zoom: click-drag" hint
+
+    def _connect_eps2_zoom(ax_e2):
+        """Wire button/motion/release events on ax_e2 for rubber-band zoom.
+
+        Idempotent: disconnects any existing connections before reconnecting.
+        Connections must be re-established after every fig.clear() in
+        _redraw_preview_local, otherwise the events would go to stale
+        axes.
+        """
+        for key in ("cid_press", "cid_release", "cid_motion"):
+            cid = _zoom_eps2_state.get(key)
+            if cid is not None:
+                try:
+                    preview_fig_holder["fig"].canvas.mpl_disconnect(cid)
+                except Exception:
+                    pass
+                _zoom_eps2_state[key] = None
+
+        def _on_press(event):
+            # Only react when zoom mode is active AND the click is on
+            # our eps2 axes (mpl sends events for every axes; we filter).
+            if not _zoom_eps2_state["active"]:
+                return
+            if event.inaxes is not ax_e2:
+                return
+            if event.xdata is None or event.ydata is None:
+                return
+            _zoom_eps2_state["start"] = (event.xdata, event.ydata)
+            if _zoom_eps2_state["rect"] is not None:
+                try:
+                    _zoom_eps2_state["rect"].remove()
+                except Exception:
+                    pass
+                _zoom_eps2_state["rect"] = None
+            # Initial zero-width preview rectangle anchored at the click.
+            rect = matplotlib.patches.Rectangle(
+                (event.xdata, event.ydata),
+                0.0, 0.0,
+                facecolor="#cccccc", edgecolor="black",
+                alpha=0.4, fill=True, lw=0.6,
+            )
+            ax_e2.add_patch(rect)
+            _zoom_eps2_state["rect"] = rect
+            preview_fig_holder["canvas"].draw_idle()
+
+        def _on_motion(event):
+            if not _zoom_eps2_state["active"]:
+                return
+            if event.inaxes is not ax_e2:
+                return
+            start = _zoom_eps2_state["start"]
+            if start is None:
+                return
+            x0, y0 = start
+            x1 = event.xdata
+            y1 = event.ydata
+            if x1 is None or y1 is None:
+                return
+            if _zoom_eps2_state["rect"] is None:
+                return
+            # Redraw the preview rectangle in data coordinates so the
+            # cursor's x and y both feed into the box geometry. Use a
+            # new Rectangle anchored at (min_x, min_y) with width/height
+            # in data units.
+            try:
+                _zoom_eps2_state["rect"].remove()
+            except Exception:
+                pass
+            rect = matplotlib.patches.Rectangle(
+                (min(x0, x1), min(y0, y1)),
+                abs(x1 - x0), abs(y1 - y0),
+                facecolor="#cccccc", edgecolor="black",
+                alpha=0.4, fill=True, lw=0.6,
+            )
+            ax_e2.add_patch(rect)
+            _zoom_eps2_state["rect"] = rect
+            preview_fig_holder["canvas"].draw_idle()
+
+        def _on_release(event):
+            if not _zoom_eps2_state["active"]:
+                return
+            if event.inaxes is not ax_e2:
+                return
+            start = _zoom_eps2_state["start"]
+            if start is None:
+                return
+            x0, y0 = start
+            x1 = event.xdata
+            y1 = event.ydata
+            if x1 is None or y1 is None:
+                _clear_zoom_ephemeral(ax_e2)
+                _zoom_eps2_state["start"] = None
+                return
+            # Apply zoom only if the rectangle has meaningful extent
+            # (otherwise a single click would zoom to a single pixel).
+            if abs(x1 - x0) < 1e-12:
+                _clear_zoom_ephemeral(ax_e2)
+                _zoom_eps2_state["start"] = None
+                return
+            ax_e2.set_xlim(min(x0, x1), max(x0, x1))
+            ax_e2.set_ylim(min(y0, y1), max(y0, y1))
+            _zoom_eps2_state["applied"] = True
+            _clear_zoom_ephemeral(ax_e2)
+            _zoom_eps2_state["start"] = None
+            preview_fig_holder["canvas"].draw_idle()
+
+        fig = preview_fig_holder["fig"]
+        _zoom_eps2_state["cid_press"] = fig.canvas.mpl_connect(
+            "button_press_event", _on_press,
+        )
+        _zoom_eps2_state["cid_release"] = fig.canvas.mpl_connect(
+            "button_release_event", _on_release,
+        )
+        _zoom_eps2_state["cid_motion"] = fig.canvas.mpl_connect(
+            "motion_notify_event", _on_motion,
+        )
+
+    def _clear_zoom_ephemeral(ax_e2):
+        """Remove the drag-preview rectangle if present."""
+        rect = _zoom_eps2_state.get("rect")
+        if rect is not None:
+            try:
+                rect.remove()
+            except Exception:
+                pass
+            _zoom_eps2_state["rect"] = None
+
+    def _toggle_eps2_zoom():
+        """Enable / disable rubber-band zoom on the eps2 subplot."""
         ax_e2 = _find_eps2_axes()
         if ax_e2 is None:
             return
-        # Enable rect zoom restricted to ax_e2 by toggling the navigation
-        # mode on the eps2 axes only (mpl 3.x).
-        try:
-            ax_e2.set_navigate(True)
-            ax_e2._pan_start = None  # reset any in-progress pan
-            # Use mpl's built-in zoom: cursor rectangle constrained to
-            # the eps2 axes by clicking on it after pressing the Zoom
-            # button -- but for a one-click 'zoom in' we expand the
-            # current xlim/ylim by a factor. Simple and predictable.
-            x0, x1 = ax_e2.get_xlim()
-            y0, y1 = ax_e2.get_ylim()
-            cx = 0.5 * (x0 + x1)
-            cy = 0.5 * (y0 + y1)
-            new_xw = (x1 - x0) * 0.5
-            new_yw = (y1 - y0) * 0.5
-            ax_e2.set_xlim(cx - new_xw / 2, cx + new_xw / 2)
-            ax_e2.set_ylim(cy - new_yw / 2, cy + new_yw / 2)
-            preview_fig_holder["canvas"].draw_idle()
-        except Exception as e:
-            tab.log(f"  zoom error: {e}")
+        _zoom_eps2_state["active"] = not _zoom_eps2_state["active"]
+        if _zoom_eps2_state["active"]:
+            _connect_eps2_zoom(ax_e2)
+            _zoom_eps2_status_var.set(
+                "ε2 zoom: ON -- click and drag on the top plot to zoom",
+            )
+        else:
+            _zoom_eps2_status_var.set("")
+            _clear_zoom_ephemeral(ax_e2)
 
     def _reset_eps2():
         ax_e2 = _find_eps2_axes()
@@ -801,11 +951,14 @@ def show_fit_epsilon_dialog(tab) -> None:
             ax_e2.autoscale(axis="both")
             ax_e2.relim()
             ax_e2.autoscale_view()
-            # Keep x-axis in sync with the other subplots so the shared
-            # x-axis doesn't show a different range below the reset.
+            # Reset eps1 / residual to the same (full) x-range so the
+            # vertical layout looks aligned again. We deliberately do
+            # NOT sharex so eps2 can be zoomed independently; alignment
+            # is now an explicit step the user can trigger.
             for other in preview_fig_holder["fig"].axes:
                 if other is not ax_e2:
                     other.set_xlim(ax_e2.get_xlim())
+            _zoom_eps2_state["applied"] = False
             preview_fig_holder["canvas"].draw_idle()
         except Exception as e:
             tab.log(f"  reset error: {e}")
@@ -818,11 +971,18 @@ def show_fit_epsilon_dialog(tab) -> None:
         return None
 
     ttk.Button(
-        eps2_btn_row, text="Zoom ε2 (in)", command=_zoom_eps2,
+        eps2_btn_row, text="Box zoom ε2", command=_toggle_eps2_zoom,
     ).pack(side="left", padx=2)
     ttk.Button(
         eps2_btn_row, text="Reset ε2 zoom", command=_reset_eps2,
     ).pack(side="left", padx=2)
+    ttk.Label(
+        eps2_btn_row, textvariable=_zoom_eps2_status_var,
+        foreground="#0066cc",
+    ).pack(side="left", padx=8)
+
+    # Connect zoom events to whatever eps2 axes the initial redraw creates.
+    _connect_eps2_zoom(_find_eps2_axes())
 
     # Result box (right pane top) -- multi-line, scrollable
     res_frame = ttk.LabelFrame(right_pane, text="Fit result", padding=4)

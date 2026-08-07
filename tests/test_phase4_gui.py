@@ -966,87 +966,131 @@ def _get_text(b):
 
 @pytest.mark.gui
 def test_eps_dialog_has_zoom_and_reset_buttons(tk_root):
-    """Regression: eps dialog has explicit Zoom ε2 and Reset ε2 buttons.
+    """Regression: eps dialog has explicit Box zoom ε2 and Reset ε2 buttons.
 
-    The matplotlib NavigationToolbar covers global zoom/reset, but the
-    user asked for per-subplot controls that focus on the eps2 panel so
-    a sharp peak can be inspected without the residual panel being
-    scaled to match.
+    Per user request (2026-08-07 14:54) these are rubber-band controls
+    that operate ONLY on the eps2 subplot -- the NavigationToolbar's
+    built-in zoom covers the whole figure and would scale eps1 and
+    residual along with eps2.
     """
     dialog, _ = _open_eps_dialog(tk_root)
 
     zoom_btn = _find_widget_recursive(
-        dialog, lambda b: "Zoom" in _get_text(b) and "ε2" in _get_text(b),
+        dialog, lambda b: "Box zoom" in _get_text(b) and "ε2" in _get_text(b),
     )
     reset_btn = _find_widget_recursive(
         dialog, lambda b: "Reset" in _get_text(b) and "ε2" in _get_text(b),
     )
-    assert zoom_btn is not None, "Zoom ε2 button not found"
+    assert zoom_btn is not None, "Box zoom ε2 button not found"
     assert reset_btn is not None, "Reset ε2 button not found"
 
 
 @pytest.mark.gui
-def test_eps_dialog_zoom_reset_changes_eps2_axes(tk_root):
-    """Zoom ε2 button narrows xlim; Reset ε2 restores autoscale view."""
+def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
+    """Regression: rubber-band box zoom on eps2 leaves eps1 / residual alone.
+
+    Per user request (2026-08-07 14:54) the eps2 zoom should:
+      - change only the eps2 xlim/ylim to the user-drawn rectangle,
+      - leave eps1 (middle subplot) and residual (bottom subplot)
+        visually unchanged so the user can compare eps2 zoomed vs eps1
+        full-range side-by-side.
+
+    Implementation detail: the dialog does NOT use sharex between the
+    three subplots, so a set_xlim on eps2 does not propagate. We also
+    manually align eps1 / residual to eps2 on reset so the layout
+    re-aligns when the user wants to compare full-range again.
+    """
     dialog, _ = _open_eps_dialog(tk_root)
 
-    # Force an initial redraw so the eps2 axes exists
-    preview_fig_holder = None
-    for attr in ("_redraw_preview_local",):
-        pass
-
-    # Reach into the dialog closure to grab the holder and helpers
-    # The dialog stores these on its closure variables; we can call the
-    # buttons and inspect the figure through the canvas object.
-    fig_holder = None
-    for k in ("fig", "canvas"):
-        # dialog doesn't expose fig directly; we read it from the canvas
-        pass
-
-    # Find the matplotlib canvas -- it's reachable as `.canvas` on the
-    # NavigationToolbar2Tk instance, which is in turn a regular tk.Frame
-    # subclass in the widget tree.
+    # Locate the matplotlib canvas via NavigationToolbar2Tk
     from matplotlib.figure import Figure
 
     nav_toolbar = _find_widget_recursive(
         dialog, lambda w: type(w).__name__ == "NavigationToolbar2Tk",
     )
     assert nav_toolbar is not None, "NavigationToolbar2Tk not found"
-    canvas = nav_toolbar.canvas  # FigureCanvasTkAgg
+    canvas = nav_toolbar.canvas
     fig = canvas.figure
     assert isinstance(fig, Figure)
 
-    # Find the eps2 axes (top subplot with ylabel 'ε2')
-    eps2_axes = [ax for ax in fig.axes if ax.get_ylabel() == "ε2"]
-    assert len(eps2_axes) == 1, f"Expected exactly one ε2 axes; got {len(eps2_axes)}"
-    ax = eps2_axes[0]
-    xlim_before = ax.get_xlim()
-    ylim_before = ax.get_ylim()
+    ax_e2 = next(ax for ax in fig.axes if ax.get_ylabel() == "ε2")
+    ax_e1 = next(ax for ax in fig.axes if ax.get_ylabel() == "ε1")
+    ax_r = next(ax for ax in fig.axes if ax.get_ylabel() == "residual")
 
-    # Click Zoom
-    zoom_btn = _find_widget_recursive(
-        dialog, lambda b: "Zoom ε2" in _get_text(b),
+    # Capture initial xlims. eps2 and eps1 align initially; residual
+    # starts at its autoscale default (no data plotted yet).
+    e2_xlim_0 = ax_e2.get_xlim()
+    e1_xlim_0 = ax_e1.get_xlim()
+    r_xlim_0 = ax_r.get_xlim()
+    assert e2_xlim_0 == e1_xlim_0, "eps2 and eps1 must start aligned"
+
+    # Toggle "Box zoom ε2" mode on
+    box_btn = _find_widget_recursive(
+        dialog, lambda b: "Box zoom" in _get_text(b),
     )
-    zoom_btn.invoke()
+    assert box_btn is not None, "Box zoom ε2 button not found"
+    box_btn.invoke()
     tk_root.update_idletasks()
-    xlim_after_zoom = ax.get_xlim()
-    assert xlim_after_zoom[1] - xlim_after_zoom[0] < xlim_before[1] - xlim_before[0], (
-        "Zoom ε2 should narrow the x-axis range"
+
+    # Synthesize a press -> motion -> release on the eps2 axes.
+    from matplotlib.backend_bases import MouseEvent
+
+    trans = ax_e2.transData
+    px_press, py_press = trans.transform((1.5, 1.0))
+    px_release, py_release = trans.transform((3.0, 2.0))
+    press = MouseEvent(
+        "button_press_event", canvas, px_press, py_press, 1,
+    )
+    press.xdata, press.ydata, press.inaxes = 1.5, 1.0, ax_e2
+    motion = MouseEvent(
+        "motion_notify_event", canvas,
+        0.5 * (px_press + px_release), 0.5 * (py_press + py_release), 0,
+    )
+    motion.xdata = 2.25
+    motion.ydata = 1.5
+    motion.inaxes = ax_e2
+    release = MouseEvent(
+        "button_release_event", canvas, px_release, py_release, 1,
+    )
+    release.xdata, release.ydata, release.inaxes = 3.0, 2.0, ax_e2
+
+    canvas.callbacks.process("button_press_event", press)
+    canvas.callbacks.process("motion_notify_event", motion)
+    canvas.callbacks.process("button_release_event", release)
+    tk_root.update_idletasks()
+
+    # eps2 xlim narrowed to the rubber-band rectangle (clamped to its
+    # current limits so the result is deterministic).
+    e2_xlim_1 = ax_e2.get_xlim()
+    assert e2_xlim_1 == (1.5, 3.0), (
+        f"eps2 xlim should be (1.5, 3.0) after box zoom; got {e2_xlim_1}"
+    )
+    # eps1 and residual xlims UNTOUCHED.
+    assert ax_e1.get_xlim() == e1_xlim_0, (
+        f"eps1 xlim must NOT change on eps2 zoom; "
+        f"before={e1_xlim_0} after={ax_e1.get_xlim()}"
+    )
+    assert ax_r.get_xlim() == r_xlim_0, (
+        f"residual xlim must NOT change on eps2 zoom; "
+        f"before={r_xlim_0} after={ax_r.get_xlim()}"
     )
 
-    # Click Reset
+    # Reset: eps2 autoscales; eps1 + residual realign to match.
     reset_btn = _find_widget_recursive(
         dialog, lambda b: "Reset ε2" in _get_text(b),
     )
+    assert reset_btn is not None, "Reset ε2 button not found"
     reset_btn.invoke()
     tk_root.update_idletasks()
-    xlim_after_reset = ax.get_xlim()
-    # After autoscale, the range should match the original (or be at
-    # least as wide as the zoomed range).
-    assert (
-        xlim_after_reset[1] - xlim_after_reset[0]
-        >= xlim_after_zoom[1] - xlim_after_zoom[0]
-    ), "Reset ε2 should restore (or exceed) the pre-zoom x-axis range"
+
+    assert ax_e1.get_xlim() == ax_e2.get_xlim(), (
+        f"After Reset, eps1 must align with eps2; "
+        f"eps1={ax_e1.get_xlim()} eps2={ax_e2.get_xlim()}"
+    )
+    assert ax_r.get_xlim() == ax_e2.get_xlim(), (
+        f"After Reset, residual must align with eps2; "
+        f"residual={ax_r.get_xlim()} eps2={ax_e2.get_xlim()}"
+    )
 
 
 # ---------------------------------------------------------------------------
