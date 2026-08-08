@@ -159,6 +159,190 @@ def test_DispersionModelCard_set_kind_rerenders(tk_root):
 
 
 # ---------------------------------------------------------------------------
+# vary propagation across card rebuild (2026-08-08 regression)
+# ---------------------------------------------------------------------------
+# Bug: after Fit, all oscillator vary checkboxes were snapping back to ON,
+# overriding the user's manual settings. Two coupled root causes:
+#   1. DispersionModelCard._rebuild_params hardcoded vary=True instead of
+#      reading the model's vary state.
+#   2. ParamRow had no callback on the vary Checkbutton, so toggling the
+#      checkbox never propagated to dm.param_dict[pname].vary.
+# Fix below: vary_getter seeds each ParamRow on rebuild, on_vary_change
+# fires when the user clicks, and set_vary does programmatic sync
+# without feedback.
+
+
+@pytest.mark.gui
+def test_ParamRow_vary_checkbox_fires_on_vary_change(tk_root):
+    """User click on vary Checkbutton fires the on_vary_change callback.
+
+    Regression: before the fix, toggling the vary checkbox only changed
+    the local vary_var; dm.param_dict[pname].vary stayed True. This
+    caused fit() to still vary the param even though the GUI showed
+    OFF, and a post-fit _render_layer_widgets snap-back to ON made the
+    user's manual settings silently 'disappear'.
+    """
+    from se_ellipsometry.gui.shared_widgets import ParamRow
+
+    captured: list[tuple[str, bool]] = []
+
+    def cb(name: str, vary: bool) -> None:
+        captured.append((name, vary))
+
+    row = ParamRow(tk_root, "Am", 1.0, (0.0, 10.0), on_vary_change=cb)
+    assert row.vary() is True
+    assert captured == []
+
+    # Simulate user clicking the checkbox (toggling to OFF)
+    row.vary_var.set(False)
+    row._on_vary_toggle()  # command= callback would call this
+    assert captured == [("Am", False)], (
+        f"Expected one on_vary_change call with (Am, False); got {captured}"
+    )
+    assert row.vary() is False
+
+    # Toggle back ON
+    row.vary_var.set(True)
+    row._on_vary_toggle()
+    assert captured == [("Am", False), ("Am", True)]
+
+
+@pytest.mark.gui
+def test_ParamRow_set_vary_is_silent(tk_root):
+    """set_vary() is the programmatic-sync API; must NOT fire on_vary_change.
+
+    Regression guard: programmatic updates (post-fit sync, CSV import)
+    MUST NOT bounce back into the model or we get feedback loops where
+    every sync re-fires the user-toggle callback.
+    """
+    from se_ellipsometry.gui.shared_widgets import ParamRow
+
+    captured: list[tuple[str, bool]] = []
+
+    def cb(name: str, vary: bool) -> None:
+        captured.append((name, vary))
+
+    row = ParamRow(tk_root, "Am", 1.0, (0.0, 10.0), on_vary_change=cb)
+    row.set_vary(False)
+    assert row.vary() is False
+    assert captured == [], (
+        f"set_vary must NOT fire on_vary_change; got {captured}. "
+        "Programmatic sync would feed back into the model."
+    )
+
+    row.set_vary(True)
+    assert captured == []
+
+
+@pytest.mark.gui
+def test_DispersionModelCard_honors_vary_getter(tk_root):
+    """vary_getter seeds each ParamRow so rebuild preserves vary state.
+
+    Regression: before the fix, _rebuild_params passed vary=True to
+    every ParamRow regardless of caller intent. After Fit (which
+    triggers _render_layer_widgets -> _build_dispersion_card -> card
+    rebuild), all checkboxes snapped back to ON even when the user had
+    manually set vary=False (or imported via CSV with vary=False).
+    """
+    from se_ellipsometry.gui.shared_widgets import DispersionModelCard
+
+    # Pretend the model says: Am vary=False, others vary=True
+    fake_vary = {"Am": False, "Br": True, "En": True, "Einf": True}
+
+    def getter(pname: str) -> bool:
+        return fake_vary.get(pname, True)
+
+    card = DispersionModelCard(
+        tk_root, kind="Lorentz",
+        on_kind_change=lambda k: None,
+        on_remove=lambda: None,
+        vary_getter=getter,
+    )
+    assert card._param_rows["Am"].vary() is False, (
+        "vary_getter result must seed Am's vary checkbox"
+    )
+    for pname in ("Br", "En", "Einf"):
+        assert card._param_rows[pname].vary() is True, (
+            f"{pname} should default to vary=True"
+        )
+
+
+@pytest.mark.gui
+def test_DispersionModelCard_user_toggle_propagates_via_callback(tk_root):
+    """User-click on vary Checkbutton fires on_vary_change.
+
+    Regression: before the fix, ParamRow's vary Checkbutton had no
+    command= callback, so toggling only changed vary_var. The model
+    was unaware of the user's choice and continued to vary the param
+    on the next fit.
+    """
+    from se_ellipsometry.gui.shared_widgets import DispersionModelCard
+
+    captured: list[tuple[str, bool]] = []
+
+    def on_vary(pname: str, new_vary: bool) -> None:
+        captured.append((pname, new_vary))
+
+    card = DispersionModelCard(
+        tk_root, kind="Lorentz",
+        on_kind_change=lambda k: None,
+        on_remove=lambda: None,
+        on_vary_change=on_vary,
+    )
+    # Simulate user clicking the Am vary checkbox (toggle OFF)
+    card._param_rows["Am"].vary_var.set(False)
+    card._param_rows["Am"]._on_vary_toggle()
+    assert ("Am", False) in captured, (
+        f"Expected on_vary_change('Am', False); got {captured}"
+    )
+
+
+@pytest.mark.gui
+def test_fitter_tab_fit_preserves_user_vary_settings(tk_root):
+    """End-to-end regression: after fit, user-set vary=False survives the rebuild.
+
+    Simulates the user's report (2026-08-08): "Fit之后所有振子vary都自动
+    变成on, 之前手动设置的都失效了". Builds a FitterTab, manually flips
+    the first Cauchy param (A) to vary=False on the substrate, simulates
+    _sync_fitted_to_gui's rebuild via _render_layer_widgets, and
+    confirms the checkbox still shows OFF (because the rebuild now
+    reads vary from the model via vary_getter).
+    """
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    tab = FitterTab(tk_root)
+    sub = tab.layers[0]  # substrate
+    assert sub.dispersion_models, "FitterTab should start with a default model"
+    dm = sub.dispersion_models[0]
+
+    # Use whichever pname the default model has (Cauchy = A/B/C).
+    # FitterTab default is Cauchy per init; pick the first param.
+    first_pname = next(iter(dm.param_dict))
+    # User unchecks it (manual vary=False)
+    dm.param_dict[first_pname].vary = False
+
+    # Simulate the rebuild triggered by _sync_fitted_to_gui after Fit
+    tab._render_layer_widgets()
+
+    # Find the rebuilt card for this layer
+    layer_widget = tab._layer_widgets[0]
+    assert layer_widget["cards"], "Substrate should have a DispersionModelCard"
+    card = layer_widget["cards"][0]
+    assert card._param_rows[first_pname].vary() is False, (
+        f"vary=False on {first_pname} (set by user) must survive "
+        "_render_layer_widgets (the post-fit rebuild). Before the fix "
+        "this snapped back to True."
+    )
+    # And other params should still default to True
+    for pname, row in card._param_rows.items():
+        if pname != first_pname:
+            assert row.vary() is True, (
+                f"{pname} should remain vary=True; only the user-changed "
+                f"one ({first_pname}) was toggled off"
+            )
+
+
+# ---------------------------------------------------------------------------
 # stack_diagram
 # ---------------------------------------------------------------------------
 

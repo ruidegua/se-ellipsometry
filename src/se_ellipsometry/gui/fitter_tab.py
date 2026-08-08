@@ -487,13 +487,41 @@ class FitterTab:
             self._refresh_diagram()
             self._schedule_auto_regen()
 
+        def on_vary_change(pname: str, new_vary: bool) -> None:
+            # User toggled the vary checkbox. Push it into the model so
+            # the next fit (and any downstream consumer of param.vary)
+            # sees the user's intent. Vary doesn't change the model
+            # output, so no plot/diagram refresh -- only fit semantics.
+            if pname in dm.param_dict:
+                dm.param_dict[pname].vary = bool(new_vary)
+            self._refresh_diagram()
+
+        def vary_getter(pname: str) -> bool:
+            # Used by DispersionModelCard._rebuild_params to seed each
+            # ParamRow's vary checkbox from the current model state. If
+            # the param was added by a kind-change but the new preset
+            # doesn't have this pname (rare), fall back to True so the
+            # user sees the default behavior.
+            p = dm.param_dict.get(pname)
+            if p is None:
+                return True
+            return bool(p.vary)
+
         card = DispersionModelCard(
             parent, kind=dm.kind, on_kind_change=on_kind_change,
             on_remove=on_remove, on_param_change=on_param_change,
+            on_vary_change=on_vary_change, vary_getter=vary_getter,
         )
         for pname, param in dm.param_dict.items():
             if pname in card._param_rows:
                 card._param_rows[pname].val_var.set(f"{param.value:.6g}")
+                # vary is already seeded by vary_getter in
+                # DispersionModelCard._rebuild_params; this is a
+                # belt-and-suspenders in case pname is in dm but not
+                # yet present in the preset (shouldn't happen normally,
+                # but guards against partial state after a kind-change
+                # race).
+                card._param_rows[pname].set_vary(bool(param.vary))
         card.pack(side="top", fill="x", padx=2, pady=2)
         return card
 
