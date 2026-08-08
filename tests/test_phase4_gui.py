@@ -343,6 +343,204 @@ def test_fitter_tab_fit_preserves_user_vary_settings(tk_root):
 
 
 # ---------------------------------------------------------------------------
+# bounds propagation across card rebuild (2026-08-08 regression)
+# ---------------------------------------------------------------------------
+# Bug: after Fit, lb / ub on every oscillator param reverted to the
+# DISPERSION_PRESETS defaults, overriding the user's manual narrowing
+# of the fit range. Same root cause class as the vary bug:
+#   1. DispersionModelCard._rebuild_params used preset bounds instead
+#      of dm.param_dict[p].bounds.
+#   2. ParamRow's lb / ub Entry had no callback, so user edits never
+#      propagated to dm.param_dict[p].bounds.
+# Fix below: bounds_getter seeds each ParamRow on rebuild, on_bounds_change
+# fires when the user edits lb or ub, and set_bounds is the silent
+# programmatic setter.
+
+
+@pytest.mark.gui
+def test_ParamRow_bounds_edits_fire_on_bounds_change(tk_root):
+    """User edits to lb / ub Entry fire on_bounds_change with new (lb, ub).
+
+    Regression: before the fix, lb_var / ub_var had no write trace, so
+    user edits only changed the local StringVar. dm.param_dict[p].bounds
+    stayed at the preset, the next fit used preset bounds, and a
+    post-fit _render_layer_widgets snap-back to preset bounds made the
+    user's manual narrowing silently disappear.
+    """
+    from se_ellipsometry.gui.shared_widgets import ParamRow
+
+    captured: list[tuple[str, tuple[float, float]]] = []
+
+    def cb(name: str, bounds: tuple[float, float]) -> None:
+        captured.append((name, bounds))
+
+    row = ParamRow(tk_root, "Am", 1.0, (0.0, 10.0), on_bounds_change=cb)
+    assert row.bounds() == (0.0, 10.0)
+    assert captured == []
+
+    # Simulate user narrowing the upper bound
+    row.ub_var.set("5.0")
+    assert captured == [("Am", (0.0, 5.0))], (
+        f"Editing ub should fire on_bounds_change once with the new pair; "
+        f"got {captured}"
+    )
+
+    # And the lower bound
+    row.lb_var.set("0.5")
+    assert captured == [("Am", (0.0, 5.0)), ("Am", (0.5, 5.0))], (
+        f"Editing lb should fire on_bounds_change; got {captured}"
+    )
+
+
+@pytest.mark.gui
+def test_ParamRow_set_bounds_is_silent(tk_root):
+    """set_bounds() is the programmatic-sync API; must NOT fire on_bounds_change.
+
+    Regression guard: programmatic updates (post-fit sync, CSV import)
+    MUST NOT bounce back into the model or we get feedback loops where
+    every sync re-fires the user-edit callback. Symmetric with set_vary.
+    """
+    from se_ellipsometry.gui.shared_widgets import ParamRow
+
+    captured: list[tuple[str, tuple[float, float]]] = []
+
+    def cb(name: str, bounds: tuple[float, float]) -> None:
+        captured.append((name, bounds))
+
+    row = ParamRow(tk_root, "Am", 1.0, (0.0, 10.0), on_bounds_change=cb)
+    row.set_bounds((0.1, 5.0))
+    assert row.bounds() == (0.1, 5.0)
+    assert captured == [], (
+        f"set_bounds must NOT fire on_bounds_change; got {captured}. "
+        "Programmatic sync would feed back into the model."
+    )
+
+
+@pytest.mark.gui
+def test_ParamRow_bounds_set_with_no_callback_does_not_raise(tk_root):
+    """Defensive: set_bounds works even when on_bounds_change was not wired."""
+    from se_ellipsometry.gui.shared_widgets import ParamRow
+
+    row = ParamRow(tk_root, "Am", 1.0, (0.0, 10.0))  # no callback
+    # Should silently update
+    row.set_bounds((0.1, 5.0))
+    assert row.bounds() == (0.1, 5.0)
+
+
+@pytest.mark.gui
+def test_DispersionModelCard_honors_bounds_getter(tk_root):
+    """bounds_getter seeds each ParamRow so rebuild preserves bounds.
+
+    Regression: before the fix, _rebuild_params passed preset bounds to
+    every ParamRow regardless of caller intent. After Fit (which
+    triggers _render_layer_widgets -> _build_dispersion_card -> card
+    rebuild), all lb/ub reverted to DISPERSION_PRESETS values even when
+    the user had manually narrowed the range.
+    """
+    from se_ellipsometry.gui.shared_widgets import DispersionModelCard
+
+    # Pretend the model says: Lorentz with narrowed Am bounds (0.5, 2.5)
+    fake_bounds = {
+        "Am": (0.5, 2.5),
+        "Br": (0.1, 1.0),  # also narrowed
+        "En": (2.0, 5.0),  # default for Lorentz
+        "Einf": (1.0, 2.5),
+    }
+
+    def getter(pname: str):
+        return fake_bounds.get(pname, (0.0, 10.0))
+
+    card = DispersionModelCard(
+        tk_root, kind="Lorentz",
+        on_kind_change=lambda k: None,
+        on_remove=lambda: None,
+        bounds_getter=getter,
+    )
+    for pname, expected in fake_bounds.items():
+        assert card._param_rows[pname].bounds() == expected, (
+            f"bounds_getter result must seed {pname}'s lb/ub; "
+            f"expected {expected}, got {card._param_rows[pname].bounds()}"
+        )
+
+
+@pytest.mark.gui
+def test_DispersionModelCard_user_bounds_edits_propagate(tk_root):
+    """User edits on lb / ub Entry fire on_bounds_change.
+
+    Regression: before the fix, lb_var / ub_var had no write trace, so
+    user edits only changed the local StringVar. The model was unaware
+    of the user's narrowed range.
+    """
+    from se_ellipsometry.gui.shared_widgets import DispersionModelCard
+
+    captured: list[tuple[str, tuple[float, float]]] = []
+
+    def on_bounds(pname: str, bounds: tuple[float, float]) -> None:
+        captured.append((pname, bounds))
+
+    card = DispersionModelCard(
+        tk_root, kind="Lorentz",
+        on_kind_change=lambda k: None,
+        on_remove=lambda: None,
+        on_bounds_change=on_bounds,
+    )
+    # Simulate user narrowing Am upper bound
+    card._param_rows["Am"].ub_var.set("3.0")
+    assert ("Am", (0.0, 3.0)) in captured, (
+        f"Expected on_bounds_change('Am', (0, 3)); got {captured}"
+    )
+
+
+@pytest.mark.gui
+def test_fitter_tab_fit_preserves_user_bounds(tk_root):
+    """End-to-end regression: after fit, user-set bounds survive the rebuild.
+
+    Simulates the user's report (2026-08-08 09:58): "Fit之后振子vary
+    的范围都变成初始值了". Builds a FitterTab, manually narrows the
+    bounds of the first Cauchy param (A), simulates _sync_fitted_to_gui's
+    rebuild via _render_layer_widgets, and confirms the lb / ub Entry
+    still shows the narrowed range (because the rebuild now reads
+    bounds from the model via bounds_getter).
+    """
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    tab = FitterTab(tk_root)
+    sub = tab.layers[0]  # substrate
+    assert sub.dispersion_models, "FitterTab should start with a default model"
+    dm = sub.dispersion_models[0]
+
+    # Use whichever pname the default model has (Cauchy = A/B/C).
+    # FitterTab default is Cauchy per init; pick the first param.
+    first_pname = next(iter(dm.param_dict))
+    # User narrows the bounds (e.g. upper bound from 5.0 to 2.5)
+    user_bounds = (1.0, 2.5)
+    dm.param_dict[first_pname].bounds = user_bounds
+
+    # Sanity: refnx stores bounds as Interval on a real Parameter
+    # (not a plain tuple), but our getter handles both.
+    actual = dm.param_dict[first_pname].bounds
+    actual_lb = actual.lb if hasattr(actual, "lb") else actual[0]
+    actual_ub = actual.ub if hasattr(actual, "ub") else actual[1]
+    assert (float(actual_lb), float(actual_ub)) == user_bounds, (
+        f"Setting bounds via .bounds = (lb, ub) failed; got "
+        f"({actual_lb}, {actual_ub})"
+    )
+
+    # Simulate the rebuild triggered by _sync_fitted_to_gui after Fit
+    tab._render_layer_widgets()
+
+    # Find the rebuilt card for this layer
+    layer_widget = tab._layer_widgets[0]
+    assert layer_widget["cards"], "Substrate should have a DispersionModelCard"
+    card = layer_widget["cards"][0]
+    assert card._param_rows[first_pname].bounds() == user_bounds, (
+        f"bounds on {first_pname} (set by user) must survive "
+        "_render_layer_widgets (the post-fit rebuild). Before the fix "
+        "this snapped back to preset defaults."
+    )
+
+
+# ---------------------------------------------------------------------------
 # stack_diagram
 # ---------------------------------------------------------------------------
 

@@ -47,12 +47,14 @@ class ParamRow(ttk.Frame):
     on val_var). on_vary_change fires when the user clicks the vary
     checkbox (a Checkbutton ``command=`` callback, NOT a trace -- so
     programmatic ``vary_var.set(...)`` does NOT trigger it; use
-    :meth:`set_vary` for programmatic updates).
+    :meth:`set_vary` for programmatic updates). on_bounds_change fires
+    when the user edits either lb or ub (write traces on lb_var /
+    ub_var; programmatic :meth:`set_bounds` does NOT trigger it).
 
-    Why two callbacks instead of one: a single ``on_change(name, value,
-    vary)`` would be cleaner, but every existing caller already passes
-    a 2-arg ``on_change(pname, value)``. Keeping the signature stable
-    and adding a sibling callback is the smallest correct change.
+    Why three callbacks instead of one: a single ``on_change(name, value,
+    vary, bounds)`` would be cleaner, but every existing caller already
+    passes a 2-arg ``on_change(pname, value)``. Keeping the signature
+    stable and adding sibling callbacks is the smallest correct change.
     """
 
     def __init__(
@@ -65,11 +67,13 @@ class ParamRow(ttk.Frame):
         compact: bool = False,
         on_change: Callable[[float], None] | None = None,
         on_vary_change: Callable[[bool], None] | None = None,
+        on_bounds_change: Callable[[tuple[float, float]], None] | None = None,
     ):
         super().__init__(parent)
         self.name = name
         self._on_change = on_change
         self._on_vary_change = on_vary_change
+        self._on_bounds_change = on_bounds_change
         # Tk variables
         self.val_var = tk.StringVar(value=f"{default_value:.6g}")
         self.lb_var = tk.StringVar(value=f"{bounds[0]:.6g}")
@@ -110,6 +114,26 @@ class ParamRow(ttk.Frame):
         # Trace: when user changes value, notify via callback
         if on_change is not None:
             self.val_var.trace_add("write", lambda *_: on_change(name, self.value()))
+        # Traces: when user edits lb / ub, fire on_bounds_change with
+        # the latest (lb, ub) pair. Programmatic set_bounds() bypasses
+        # these because we use .set() on the StringVar but also flip a
+        # short-lived _suppress_bounds_trace flag (see set_bounds).
+        if on_bounds_change is not None:
+            self._suppress_bounds_trace = False
+            self._make_bounds_trace(on_bounds_change)
+
+    def _make_bounds_trace(self, cb: Callable[[tuple[float, float]], None]) -> None:
+        def _trace(*_):
+            if self._suppress_bounds_trace:
+                return
+            try:
+                cb(self.name, self.bounds())
+            except ValueError:
+                # User typed a non-numeric character mid-edit; ignore.
+                pass
+
+        self.lb_var.trace_add("write", _trace)
+        self.ub_var.trace_add("write", _trace)
 
     def value(self) -> float:
         try:
@@ -142,6 +166,26 @@ class ParamRow(ttk.Frame):
         truth, so we don't want the sync to bounce back into the model.
         """
         self.vary_var.set(bool(v))
+
+    def set_bounds(self, bounds: tuple[float, float]) -> None:
+        """Programmatic bounds update; does NOT fire on_bounds_change.
+
+        Symmetric with :meth:`set_vary`. Use this to seed lb/ub from
+        the model after a rebuild (e.g. the post-fit
+        ``_render_layer_widgets`` path) so we don't loop the value
+        back into the model.
+        """
+        if not hasattr(self, "_suppress_bounds_trace"):
+            # on_bounds_change was never wired; set silently.
+            self.lb_var.set(f"{float(bounds[0]):.6g}")
+            self.ub_var.set(f"{float(bounds[1]):.6g}")
+            return
+        self._suppress_bounds_trace = True
+        try:
+            self.lb_var.set(f"{float(bounds[0]):.6g}")
+            self.ub_var.set(f"{float(bounds[1]):.6g}")
+        finally:
+            self._suppress_bounds_trace = False
 
     def _on_vary_toggle(self) -> None:
         """User clicked the vary Checkbutton. Fire the change callback."""
@@ -190,10 +234,20 @@ class DispersionModelCard(ttk.LabelFrame):
         Used by FitterTab to seed ParamRows from ``dm.param_dict[p].vary``
         so the GUI reflects the model state across rebuilds (notably the
         rebuild triggered by ``_sync_fitted_to_gui`` after Fit).
+    bounds_getter : callable(pname) -> (lb, ub), optional
+        Same idea for bounds: seeds each ParamRow's lb / ub Entry from
+        the model at rebuild time. Caller passes ``dm.param_dict[p].bounds``
+        (handling refnx Interval vs tuple transparently). Without this,
+        rebuilds revert bounds to ``DISPERSION_PRESETS`` values and the
+        user's manual narrow bounds are silently lost after Fit.
     on_vary_change : callable(pname, new_vary) -> None, optional
         Forwarded to each ParamRow so user clicks on the vary checkbox
         propagate back to the caller (typically updates
         ``dm.param_dict[pname].vary``).
+    on_bounds_change : callable(pname, (lb, ub)) -> None, optional
+        Forwarded to each ParamRow so user edits on the lb / ub Entry
+        propagate back to the caller (typically updates
+        ``dm.param_dict[pname].bounds``).
     """
 
     def __init__(
@@ -204,7 +258,9 @@ class DispersionModelCard(ttk.LabelFrame):
         on_remove: Callable[[], None],
         on_param_change: Callable | None = None,
         on_vary_change: Callable | None = None,
+        on_bounds_change: Callable | None = None,
         vary_getter: Callable | None = None,
+        bounds_getter: Callable | None = None,
     ):
         super().__init__(parent, text=f"Dispersion ({kind})")
         self.kind = kind
@@ -212,7 +268,9 @@ class DispersionModelCard(ttk.LabelFrame):
         self._on_remove = on_remove
         self._on_param_change = on_param_change
         self._on_vary_change = on_vary_change
+        self._on_bounds_change = on_bounds_change
         self._vary_getter = vary_getter
+        self._bounds_getter = bounds_getter
         self._syncing_to_gui = False  # v0.4.1 debounce
 
         # Top row: kind + remove (kind Combobox stretches, Remove stays fixed)
@@ -258,6 +316,16 @@ class DispersionModelCard(ttk.LabelFrame):
             # to ON. Caller that wants fresh-ON-for-everything (e.g.
             # generator / kind-change) just leaves vary_getter=None.
             vary = bool(self._vary_getter(pname)) if self._vary_getter else True
+            # v0.4.2+ (2026-08-08): same idea for bounds -- without
+            # this, _render_layer_widgets (post-fit) reverts lb/ub to
+            # DISPERSION_PRESETS values and silently overwrites any
+            # user-narrowed bounds.
+            if self._bounds_getter is not None:
+                b = tuple(self._bounds_getter(pname))
+                # Sanity: fall back to preset if getter produced garbage
+                # (e.g. pname not in dm, weird bounds type).
+                if len(b) == 2 and all(isinstance(x, (int, float)) for x in b):
+                    bounds = (float(b[0]), float(b[1]))
             row = ParamRow(
                 self,
                 pname,
@@ -266,6 +334,7 @@ class DispersionModelCard(ttk.LabelFrame):
                 vary=vary,
                 on_change=self._on_param_change,
                 on_vary_change=self._on_vary_change,
+                on_bounds_change=self._on_bounds_change,
             )
             row.grid(row=i + 1, column=0, sticky="ew", padx=2, pady=1)
             self._param_rows[pname] = row

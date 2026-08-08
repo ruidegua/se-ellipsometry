@@ -496,6 +496,20 @@ class FitterTab:
                 dm.param_dict[pname].vary = bool(new_vary)
             self._refresh_diagram()
 
+        def on_bounds_change(pname: str, new_bounds: tuple[float, float]) -> None:
+            # User edited the lb / ub Entry. Push it into the model so
+            # the next fit (and any downstream consumer of param.bounds)
+            # sees the user's intent. Bounds don't change the model
+            # output, so no plot/diagram refresh -- only fit semantics.
+            if pname in dm.param_dict:
+                try:
+                    dm.param_dict[pname].bounds = (
+                        float(new_bounds[0]), float(new_bounds[1]),
+                    )
+                except (ValueError, TypeError):
+                    # User typed garbage mid-edit; leave previous bounds alone.
+                    pass
+
         def vary_getter(pname: str) -> bool:
             # Used by DispersionModelCard._rebuild_params to seed each
             # ParamRow's vary checkbox from the current model state. If
@@ -507,10 +521,23 @@ class FitterTab:
                 return True
             return bool(p.vary)
 
+        def bounds_getter(pname: str) -> tuple[float, float] | None:
+            # Same idea as vary_getter, but for (lb, ub). refnx's
+            # Parameter.bounds is either an Interval object (with .lb /
+            # .ub attrs) or a plain tuple, so handle both transparently.
+            p = dm.param_dict.get(pname)
+            if p is None:
+                return None
+            b = p.bounds
+            lb = b.lb if hasattr(b, "lb") else b[0]
+            ub = b.ub if hasattr(b, "ub") else b[1]
+            return (float(lb), float(ub))
+
         card = DispersionModelCard(
             parent, kind=dm.kind, on_kind_change=on_kind_change,
             on_remove=on_remove, on_param_change=on_param_change,
-            on_vary_change=on_vary_change, vary_getter=vary_getter,
+            on_vary_change=on_vary_change, on_bounds_change=on_bounds_change,
+            vary_getter=vary_getter, bounds_getter=bounds_getter,
         )
         for pname, param in dm.param_dict.items():
             if pname in card._param_rows:
@@ -522,6 +549,13 @@ class FitterTab:
                 # but guards against partial state after a kind-change
                 # race).
                 card._param_rows[pname].set_vary(bool(param.vary))
+                # Same belt-and-suspenders for bounds -- bounds_getter
+                # handles the typical path; this covers the rare
+                # "pname in dm but not in preset" race.
+                b = param.bounds
+                lb = b.lb if hasattr(b, "lb") else b[0]
+                ub = b.ub if hasattr(b, "ub") else b[1]
+                card._param_rows[pname].set_bounds((float(lb), float(ub)))
         card.pack(side="top", fill="x", padx=2, pady=2)
         return card
 

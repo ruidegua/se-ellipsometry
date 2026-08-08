@@ -8,6 +8,33 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Fixed
+- **GUI: oscillator lb / ub bounds preserved across post-fit rebuild** (2026-08-08).
+  User reported (2026-08-08 09:58): "fit主面板点击fit后，振子vary的范围都
+  变成初始值了". Same class of bug as the vary snap-back (Unreleased,
+  earlier today): the user's manual bounds narrowing was lost after Fit.
+  Two coupled root causes:
+  1. `DispersionModelCard._rebuild_params` always used the preset
+     bounds from `DISPERSION_PRESETS` instead of `dm.param_dict[p].bounds`.
+     So `_render_layer_widgets()` (triggered after `_sync_fitted_to_gui`)
+     reverted every param's lb / ub Entry back to preset defaults.
+  2. `ParamRow`'s lb / ub `Entry` widgets had no write trace, so user
+     edits only changed the local StringVar; `dm.param_dict[p].bounds`
+     stayed at the preset, so the next fit used preset bounds and the
+     user's manual narrowing was invisible to the optimizer.
+  Fix: thread `bounds_getter` (rebuild-time seed) and `on_bounds_change`
+  (user-edit propagation) through `DispersionModelCard` → `ParamRow`.
+  Programmatic `ParamRow.set_bounds(b)` is silent (uses an internal
+  `_suppress_bounds_trace` flag). User edits fire traces on
+  `lb_var` / `ub_var` → `on_bounds_change(pname, (lb, ub))`. refnx
+  `Interval` and plain tuple bounds are both handled in the getter.
+  6 new regression tests in `tests/test_phase4_gui.py` cover:
+  ParamRow user edit → callback, set_bounds silence, defensive
+  set_bounds with no callback, DispersionModelCard seeding from
+  bounds_getter, DispersionModelCard user-edit propagation, end-to-end
+  FitterTab rebuild preserving user bounds.
+  Files: `src/se_ellipsometry/gui/{shared_widgets,fitter_tab}.py` +
+  `tests/test_phase4_gui.py`. 6 new tests pass, no regressions in
+  178 non-GUI/non-slow + 31 GUI tests (prior baseline).
 - **GUI: vary checkboxes preserved across post-fit rebuild** (2026-08-08).
   User reported (2026-08-08 07:20): "fit主面板点击fit后，振子vary都自动变成了on，之前手动设置的都失效了".
   Two coupled root causes:
