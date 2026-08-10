@@ -301,8 +301,8 @@ def test_DispersionModelCard_user_toggle_propagates_via_callback(tk_root):
 def test_fitter_tab_fit_preserves_user_vary_settings(tk_root):
     """End-to-end regression: after fit, user-set vary=False survives the rebuild.
 
-    Simulates the user's report (2026-08-08): "Fit之后所有振子vary都自动
-    变成on, 之前手动设置的都失效了". Builds a FitterTab, manually flips
+    Simulates the user's report (2026-08-08): "Fit涔嬪悗鎵€鏈夋尟瀛恦ary閮借嚜鍔?
+    鍙樻垚on, 涔嬪墠鎵嬪姩璁剧疆鐨勯兘澶辨晥浜?. Builds a FitterTab, manually flips
     the first Cauchy param (A) to vary=False on the substrate, simulates
     _sync_fitted_to_gui's rebuild via _render_layer_widgets, and
     confirms the checkbox still shows OFF (because the rebuild now
@@ -495,8 +495,8 @@ def test_DispersionModelCard_user_bounds_edits_propagate(tk_root):
 def test_fitter_tab_fit_preserves_user_bounds(tk_root):
     """End-to-end regression: after fit, user-set bounds survive the rebuild.
 
-    Simulates the user's report (2026-08-08 09:58): "Fit之后振子vary
-    的范围都变成初始值了". Builds a FitterTab, manually narrows the
+    Simulates the user's report (2026-08-08 09:58): "Fit涔嬪悗鎸瓙vary
+    鐨勮寖鍥撮兘鍙樻垚鍒濆鍊间簡". Builds a FitterTab, manually narrows the
     bounds of the first Cauchy param (A), simulates _sync_fitted_to_gui's
     rebuild via _render_layer_widgets, and confirms the lb / ub Entry
     still shows the narrowed range (because the rebuild now reads
@@ -745,6 +745,193 @@ def test_generator_tab_export_csv(tk_root, monkeypatch):
         assert target.exists()
         text = target.read_text(encoding="utf-8")
         assert "wavelength" in text.lower() or "energy" in text.lower()
+
+
+# ---------------------------------------------------------------------------
+# GeneratorTab + DB source: shelf / book / page combobox chain
+# ---------------------------------------------------------------------------
+@pytest.mark.gui
+def test_generator_db_source_combobox_chain_populates(tk_root):
+    """When the user picks `db` as a layer's RI source, the shelf combobox
+    must list every shelf in the catalog, the book combobox must update
+    when the shelf changes, and the page combobox must update when the
+    book changes. This is the chain that lets the user reach any of the
+    ~3500 catalog entries from the GUI.
+    """
+    from se_ellipsometry.gui.generator_tab import GeneratorTab
+    from se_ellipsometry.io.refractiveindex_db import scan_database
+
+    tree = scan_database()
+    if not tree:
+        pytest.skip("DB not present")
+
+    tab = GeneratorTab(tk_root)
+    # The middle layer (index 1) is the editable "film" layer.
+    # Clear any default dispersion models so the db source has only
+    # the shelf/book/page comboboxes (no model-name combobox leftover).
+    layer = tab.layers[1]
+    layer.dispersion_models = []
+    layer.source = "db"
+    tab._render_layer_widgets()
+    tk_root.update_idletasks()
+
+    # Walk the new widget tree to find the row that has three comboboxes
+    # (shelf, book, page). The SourcePicker on the top row has the
+    # source radio (model/csv/db/mixed), and the shelf/book/page rows
+    # sit underneath _build_db_settings.
+    def find_comboboxes(widget):
+        results = []
+        for child in widget.winfo_children():
+            if isinstance(child, ttk.Combobox):
+                results.append(child)
+            results.extend(find_comboboxes(child))
+        return results
+
+    comboboxes = find_comboboxes(tab.layer_panel)
+    # Expect at least 3 (shelf, book, page). The actual count may be
+    # larger because SourcePicker uses a Combobox for the source
+    # label {[model, csv, db, mixed]}, and a residual DispersionModelCard
+    # from the layer's default Cauchy model adds a model-name Combobox
+    # {[Cauchy, Sellmeier, ...]}. We identify each by its values below.
+    assert len(comboboxes) >= 3, (
+        f"expected at least 3 comboboxes (shelf/book/page), got {len(comboboxes)}. "
+        f"Values: {[list(cb['values'])[:3] for cb in comboboxes]}"
+    )
+
+    # Identify by values: shelf combobox has the catalog shelf keys as
+    # its values. The book/page comboboxes are unpopulated until the
+    # shelf/book is set.
+    shelf_cb = None
+    for cb in comboboxes:
+        vals = list(cb["values"])
+        if sorted(vals) == sorted(tree.keys()):
+            shelf_cb = cb
+            break
+    assert shelf_cb is not None, (
+        f"no combobox matches the catalog shelf list. "
+        f"combobox values: {[list(cb['values'])[:3] for cb in comboboxes]}"
+    )
+
+    catalog_shelves = sorted(tree.keys())
+    actual_shelves = sorted(shelf_cb["values"])
+    assert actual_shelves == catalog_shelves, (
+        f"shelf combobox missing shelves: "
+        f"missing={set(catalog_shelves) - set(actual_shelves)}, "
+        f"extra={set(actual_shelves) - set(catalog_shelves)}"
+    )
+
+    # Pick a shelf that has multiple books. `main` always does.
+    target_shelf = "main" if "main" in tree else catalog_shelves[0]
+    catalog_books_for_shelf = sorted(tree[target_shelf].keys())
+    if len(catalog_books_for_shelf) < 2:
+        pytest.skip(f"shelf {target_shelf} only has 1 book; can't verify chain")
+
+    shelf_var = shelf_cb["textvariable"]
+    # Hot-update: setting the StringVar triggers the trace that calls
+    # update_books(), which repopulates the book combobox. Use Tk's
+    # globalsetvar because cb["textvariable"] returns the *name* (str),
+    # not the variable object.
+    shelf_cb.tk.globalsetvar(shelf_var, target_shelf)
+    tk_root.update_idletasks()
+
+    # Find the book combobox. It's the one whose values == catalog
+    # book keys for the shelf we just picked.
+    comboboxes = find_comboboxes(tab.layer_panel)
+    book_cb = None
+    for cb in comboboxes:
+        vals = list(cb["values"])
+        if sorted(vals) == catalog_books_for_shelf:
+            book_cb = cb
+            break
+    assert book_cb is not None, (
+        f"no combobox matches the book list for {target_shelf}. "
+        f"combobox values: {[list(cb['values'])[:3] for cb in comboboxes]}"
+    )
+    actual_books = sorted(book_cb["values"])
+    assert actual_books == catalog_books_for_shelf, (
+        f"book combobox for {target_shelf} mismatch"
+    )
+
+    # Pick a book that has multiple pages.
+    target_book = None
+    for b, pages in tree[target_shelf].items():
+        if len(pages) >= 2:
+            target_book = b
+            break
+    if target_book is None:
+        pytest.skip(f"no book in {target_shelf} has 2+ pages")
+
+    book_var = book_cb["textvariable"]
+    book_cb.tk.globalsetvar(book_var, target_book)
+    tk_root.update_idletasks()
+
+    # Find the page combobox. Its values are sorted by page name.
+    comboboxes = find_comboboxes(tab.layer_panel)
+    catalog_pages = [f"{p} ({s})" for p, s in tree[target_shelf][target_book]]
+    page_cb = None
+    for cb in comboboxes:
+        if list(cb["values"]) == catalog_pages:
+            page_cb = cb
+            break
+    assert page_cb is not None, (
+        f"no combobox matches the page list for {target_shelf}/{target_book}. "
+        f"expected: {catalog_pages[:3]}..., "
+        f"got: {[list(cb['values'])[:3] for cb in comboboxes]}"
+    )
+
+    # Pick a page and verify the layer attributes are populated correctly.
+    target_page, target_sub = tree[target_shelf][target_book][0]
+    page_var = page_cb["textvariable"]
+    page_cb.tk.globalsetvar(page_var, f"{target_page} ({target_sub})")
+    tk_root.update_idletasks()
+
+    assert layer.db_shelf == target_shelf
+    assert layer.db_book == target_book
+    assert layer.db_page == target_page
+
+
+@pytest.mark.gui
+def test_generator_db_source_loads_at_least_one_material(tk_root):
+    """End-to-end: pick a known material in the GUI, then run generate.
+
+    This catches integration bugs between SourcePicker, scan_database,
+    and the build_ri() path that scan_database -> {shelf, book, page}
+    tuple -> RefractiveIndexMaterial creates.
+    """
+    from se_ellipsometry import __version__  # noqa: F401
+    from se_ellipsometry.gui.generator_tab import GeneratorTab
+
+    tree = scan_database_safe()
+    if not tree:
+        pytest.skip("DB not present")
+
+    tab = GeneratorTab(tk_root)
+    layer = tab.layers[1]
+    layer.source = "db"
+    layer.db_shelf = "main"
+    layer.db_book = "Si"
+    layer.db_page = "Aspnes"
+    tab._render_layer_widgets()
+    tk_root.update_idletasks()
+
+    tab.wl_min_var.set("400")
+    tab.wl_max_var.set("800")
+    tab.aoi_var.set("70")
+    tab._on_generate()
+    assert tab.last_wl is not None
+    assert tab.last_psi is not None
+    assert tab.last_delta is not None
+    # 200 points (default)
+    assert len(tab.last_wl) == 200
+    # Si/Aspnes in visible: psi typically 10-40 deg, delta 0-180
+    assert np.all(np.isfinite(tab.last_psi))
+    assert np.all(np.isfinite(tab.last_delta))
+
+
+def scan_database_safe():
+    """Wrapper to keep the test tolerant of import-time reshaping."""
+    from se_ellipsometry.io.refractiveindex_db import scan_database
+    return scan_database()
 
 
 # ---------------------------------------------------------------------------
@@ -1374,7 +1561,7 @@ def test_import_oscillators_to_layer_replaces_dispersion_models(tk_root):
 
 
 # ---------------------------------------------------------------------------
-# Fit analytic inverted epsilon dialog: Zoom/Reset ε2 + n_complex live sum
+# Fit analytic inverted epsilon dialog: Zoom/Reset 蔚2 + n_complex live sum
 # ---------------------------------------------------------------------------
 
 
@@ -1440,7 +1627,7 @@ def _get_text(b):
 
 @pytest.mark.gui
 def test_eps_dialog_has_zoom_and_reset_buttons(tk_root):
-    """Regression: eps dialog has explicit Box zoom ε2 and Reset ε2 buttons.
+    """Regression: eps dialog has explicit Box zoom 蔚2 and Reset 蔚2 buttons.
 
     Per user request (2026-08-07 14:54) these are rubber-band controls
     that operate ONLY on the eps2 subplot -- the NavigationToolbar's
@@ -1450,13 +1637,13 @@ def test_eps_dialog_has_zoom_and_reset_buttons(tk_root):
     dialog, _ = _open_eps_dialog(tk_root)
 
     zoom_btn = _find_widget_recursive(
-        dialog, lambda b: "Box zoom" in _get_text(b) and "ε2" in _get_text(b),
+        dialog, lambda b: "Box zoom" in _get_text(b) and "蔚2" in _get_text(b),
     )
     reset_btn = _find_widget_recursive(
-        dialog, lambda b: "Reset" in _get_text(b) and "ε2" in _get_text(b),
+        dialog, lambda b: "Reset" in _get_text(b) and "蔚2" in _get_text(b),
     )
-    assert zoom_btn is not None, "Box zoom ε2 button not found"
-    assert reset_btn is not None, "Reset ε2 button not found"
+    assert zoom_btn is not None, "Box zoom 蔚2 button not found"
+    assert reset_btn is not None, "Reset 蔚2 button not found"
 
 
 @pytest.mark.gui
@@ -1487,8 +1674,8 @@ def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
     fig = canvas.figure
     assert isinstance(fig, Figure)
 
-    ax_e2 = next(ax for ax in fig.axes if ax.get_ylabel() == "ε2")
-    ax_e1 = next(ax for ax in fig.axes if ax.get_ylabel() == "ε1")
+    ax_e2 = next(ax for ax in fig.axes if ax.get_ylabel() == "蔚2")
+    ax_e1 = next(ax for ax in fig.axes if ax.get_ylabel() == "蔚1")
     ax_r = next(ax for ax in fig.axes if ax.get_ylabel() == "residual")
 
     # Capture initial xlims. eps2 and eps1 align initially; residual
@@ -1498,11 +1685,11 @@ def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
     r_xlim_0 = ax_r.get_xlim()
     assert e2_xlim_0 == e1_xlim_0, "eps2 and eps1 must start aligned"
 
-    # Toggle "Box zoom ε2" mode on
+    # Toggle "Box zoom 蔚2" mode on
     box_btn = _find_widget_recursive(
         dialog, lambda b: "Box zoom" in _get_text(b),
     )
-    assert box_btn is not None, "Box zoom ε2 button not found"
+    assert box_btn is not None, "Box zoom 蔚2 button not found"
     box_btn.invoke()
     tk_root.update_idletasks()
 
@@ -1551,9 +1738,9 @@ def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
 
     # Reset: eps2 autoscales; eps1 + residual realign to match.
     reset_btn = _find_widget_recursive(
-        dialog, lambda b: "Reset ε2" in _get_text(b),
+        dialog, lambda b: "Reset 蔚2" in _get_text(b),
     )
-    assert reset_btn is not None, "Reset ε2 button not found"
+    assert reset_btn is not None, "Reset 蔚2 button not found"
     reset_btn.invoke()
     tk_root.update_idletasks()
 
