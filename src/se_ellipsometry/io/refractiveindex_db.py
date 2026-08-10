@@ -56,16 +56,80 @@ def scan_database(db_root: Path | None = None) -> dict[str, dict[str, list[tuple
         {shelf: {book: [(page_name, subdir), ...]}}
         `subdir` is 'nk' (both n and k present) or 'n' (n only).
 
-    Provenance: SE_DataGenerator_v0.9.py:163-232 (canonical), SE_GUIFit_v0.9.8.py:309-378.
+    Implementation note (2026-08-10):
+        The original implementation (lifted from SE_DataGenerator_v0.9.py
+        and SE_GUIFit_v0.9.8.py) walked the filesystem. That misses
+        shelves whose book structure is nested, e.g.
+        glass/infrared/AMTIR-1/<yml>, other/commercial polymers/Kapton/
+        <yml>, specs/.../..., 3d/..., popular_glass/.../... . The
+        upstream refractiveindex package uses the catalog-nk.yml YAML
+        as the authoritative index. We now prefer the catalog and
+        fall back to the filesystem walk only if the catalog is
+        missing.
+
+        The catalog-nk.yml "(shelf, book, page) -> data_rel" mapping
+        is also what the `refractiveindex` package uses internally
+        to resolve materials, so the catalog-based scanner matches
+        what users can actually load.
+
+    Provenance: SE_DataGenerator_v0.9.py:163-232 (filesystem walk,
+        canonical at the time), SE_GUIFit_v0.9.8.py:309-378. 2026-08-10
+        rewrite to use catalog-nk.yml.
     """
+    # Resolve the DB root. Two locations matter:
+    #   - the catalog lives at <db>/catalog-nk.yml (sibling of data/)
+    #   - the data files live at <db>/data/<shelf>/<book>/<nk|n>/<page>.yml
     if db_root is None:
-        db_root = Path.home() / ".refractiveindex.info-database" / "data"
+        db_root = Path.home() / ".refractiveindex.info-database"
     else:
         db_root = Path(db_root)
-    if not db_root.exists():
+    catalog_path = db_root / "catalog-nk.yml"
+    data_root = db_root / "data"
+
+    # Preferred: walk the catalog YAML (authoritative).
+    if catalog_path.exists():
+        try:
+            import yaml
+            with open(catalog_path, "r", encoding="utf-8") as f:
+                catalog = yaml.safe_load(f)
+            tree: dict[str, dict[str, list[tuple[str, str]]]] = {}
+            for shelf in catalog:
+                if "SHELF" not in shelf:
+                    continue
+                shelf_name = shelf["SHELF"]
+                tree.setdefault(shelf_name, {})
+                for book in shelf.get("content", []):
+                    if "BOOK" not in book:
+                        continue
+                    book_name = book["BOOK"]
+                    pages: list[tuple[str, str]] = []
+                    for page in book.get("content", []):
+                        if "PAGE" not in page:
+                            continue
+                        page_name = page["PAGE"]
+                        data_rel = page.get("data", "")
+                        # data_rel is relative to data/ root, e.g.
+                        # "main/Si/nk/Aspnes.yml" or
+                        # "glass/infrared/AMTIR-1/nk/Harmonic.yml".
+                        # Determine `sub` from the path component.
+                        sub = "nk"
+                        for s in ("nk", "n"):
+                            if f"/{s}/" in data_rel or data_rel.endswith(f"/{s}"):
+                                sub = s
+                                break
+                        pages.append((page_name, sub))
+                    if pages:
+                        tree[shelf_name][book_name] = pages
+            return tree
+        except Exception:
+            # fall through to filesystem walk
+            pass
+
+    # Fallback: filesystem walk (legacy).
+    if not data_root.exists():
         return {}
-    tree: dict[str, dict[str, list[tuple[str, str]]]] = {}
-    for shelf_dir in sorted(db_root.iterdir()):
+    tree = {}
+    for shelf_dir in sorted(data_root.iterdir()):
         if not shelf_dir.is_dir() or shelf_dir.name.startswith("."):
             continue
         tree[shelf_dir.name] = {}
