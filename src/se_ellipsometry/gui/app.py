@@ -13,6 +13,8 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from .layout import _adaptive_geometry, _maximize_window
+
 
 class App:
     """Single-window GUI with Generate + Fit tabs."""
@@ -20,20 +22,18 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("se-ellipsometry")
-        # Default fallback geometry (used if maximize isn't supported).
-        self.root.geometry("1400x900")
+        # Adapt default size + minsize to the actual screen so the
+        # window never opens larger than the display and never below a
+        # usable floor. See _adaptive_geometry() in layout.py for the
+        # math. Replaces the old hard-coded "1400x900" default.
+        screen_w, _screen_h = _adaptive_geometry(root)
         # Start maximized so users see all panels (Tools / Data / Model /
-        # Fit / Plot / Results / Log) on first launch. state("zoomed") is
-        # Windows; wm_attributes("-zoomed", True) is Linux/X11. macOS has
-        # no native maximize-to-fullscreen via Tk -- the fallback geometry
-        # above is large enough to be usable.
-        try:
-            self.root.state("zoomed")
-        except tk.TclError:
-            try:
-                self.root.wm_attributes("-zoomed", True)
-            except tk.TclError:
-                pass
+        # Fit / Plot / Results / Log) on first launch. The helper
+        # handles Win32 (state('zoomed')), macOS (no-op), and Linux
+        # (state('zoomed') then wm_attributes('-zoomed', True) then a
+        # final geometry fallback for Wayland / Cinnamon / MATE WMs
+        # that silently drop the maximized hint).
+        _maximize_window(root)
 
         # Lazy import to avoid Tk init at package import time
         from .fitter_tab import FitterTab
@@ -42,8 +42,10 @@ class App:
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True)
 
-        self.gen_tab = GeneratorTab(self.notebook)
-        self.fit_tab = FitterTab(self.notebook)
+        # Pass screen width so each tab can size its left control panel
+        # adaptively (430 px on normal/large screens, shrinks on small).
+        self.gen_tab = GeneratorTab(self.notebook, screen_width=screen_w)
+        self.fit_tab = FitterTab(self.notebook, screen_width=screen_w)
         self.notebook.add(self.gen_tab.frame, text="Generate")
         self.notebook.add(self.fit_tab.frame, text="Fit")
 

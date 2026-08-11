@@ -23,6 +23,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import numpy as np
+
+from .layout import _left_panel_width
 from matplotlib.figure import Figure
 
 from se_ellipsometry.core.dispersion import DISPERSION_PRESETS
@@ -93,8 +95,12 @@ def _fmt_bounds(param) -> str:
 class FitterTab:
     """Tab 2: load Psi/Delta data, build a model, fit, view results."""
 
-    def __init__(self, parent: tk.Misc):
+    def __init__(self, parent: tk.Misc, screen_width: int = 1920):
         self.frame = ttk.Frame(parent)
+        # Screen width passed in from App so the left control panel
+        # sizes adaptively (430 px on normal/large screens, shrinks on
+        # small displays). See _left_panel_width() in layout.py.
+        self.screen_width = screen_width
 
         # Default: bare substrate (semi-inf Cauchy) + air. User can add middle layers.
         sub = layer_substrate(source="model")
@@ -173,7 +179,7 @@ class FitterTab:
         # linear left-to-right: edit model (left) -> fit -> inspect (right).
 
         # ---- Left column: 0 Tools / 1 Data / 2 Model ----
-        left_outer = tk.Frame(self.frame, width=430, height=1)
+        left_outer = tk.Frame(self.frame, width=_left_panel_width(self.screen_width), height=1)
         left_outer.pack(side="left", fill="y", padx=4, ipadx=4)
         left_outer.pack_propagate(False)
         left = ttk.Frame(left_outer)

@@ -8,6 +8,64 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Fixed
+- **GUI: adaptive window layout + Linux Mint maximize fallback**
+  (2026-08-11). User reported on 1280x800 Linux Mint after the
+  refactored GUI was launched: the se-ellipsometry window had the
+  same class of small-screen bugs that nk_GUI v0.5.6 / v0.5.7 fixed.
+  Diagnosed three coupled issues:
+  1. **Hard-coded 1400x900 default** in `src/se_ellipsometry/gui/app.py`
+     that overflowed the 1280x800 display when the WM didn't honour
+     the maximize hint.
+  2. **No Linux Mint fallback** for maximize. The old code did
+     `state("zoomed")` then `wm_attributes("-zoomed", True)` with
+     no geometry fallback — Cinnamon / Wayland WMs that silently
+     drop the maximized hint fell back to the 1400x900 default.
+  3. **Hard-coded 430 px left panel** in both `fitter_tab.py` and
+     `generator_tab.py` (the same approach nk_GUI v0.5.7 replaced).
+  Fix:
+  - New module `src/se_ellipsometry/gui/layout.py` with 4 helpers:
+    - `_compute_geometry(sw, sh) -> (w, h, min_w, min_h)` — pure,
+      unit-testable maths. Default = 85% usable screen, clamped
+      `[720, 1800] x [500, 1100]`. Minsize = 85% default + floor
+      `[640, 440]` + layout-aware floor (left + sash + right
+      minsize + 20 px slack).
+    - `_left_panel_width(sw) -> int` — pure. 430 px on normal/large
+      screens, scales down on small displays with a 280 px floor.
+      Same rule as nk_GUI v0.5.7 so the two apps behave consistently.
+    - `_adaptive_geometry(root) -> (sw, sh)` — applies the maths to
+      a real `tk.Tk()` root.
+    - `_maximize_window(root)` — platform-aware maximize with
+      Linux fallback chain: `state("zoomed")` then
+      `wm_attributes("-zoomed", True)` then `geometry(sw x sh + 0 + 0)`.
+  - `app.py` now uses `_adaptive_geometry(root)` + `_maximize_window(root)`
+    instead of the bare `geometry("1400x900")` + `state("zoomed")`
+    pattern. The screen width is passed to both tabs so they can
+    size their left panel adaptively.
+  - `fitter_tab.py` and `generator_tab.py` accept `screen_width: int`
+    (default 1920 for backward compatibility) and use
+    `_left_panel_width(self.screen_width)` for the left pane width.
+  - 13 new tests in `tests/test_layout_helpers.py` covering:
+    1280x800 explicit, 1920x1080, 1024x600, 4K, invariant sweep
+    across 9 common resolutions, normal-screen + floor left-width,
+    `_maximize_window` platform branches, `_adaptive_geometry`
+    signature, `app.py` uses helpers and passes screen_width to
+    both tabs, and both tabs use `_left_panel_width(self.screen_width)`.
+  - 13/13 layout tests pass. No regressions in the 37 pre-existing
+    phase4 tests that pass on master; the 7-8 pre-existing failures
+    (e.g. assert 2 == 3 in tab constructors, missing `pick_csv_file`)
+    are baseline issues unrelated to this change.
+- **GUI: minimum-window size** (part of the same fix). Added
+  `root.minsize(min_w, min_h)` so users can't shrink the window
+  below the layout-aware floor; before this the window could be
+  resized to any size, leaving the panes overlapping.
+
+### Added
+- `src/se_ellipsometry/gui/layout.py`: cross-platform layout helpers
+  (see above for the four exports).
+- `tests/test_layout_helpers.py`: 13 unit tests covering the new
+  layout module and verifying the call sites use it correctly.
+
+### Fixed
 - **GUI: oscillator lb / ub bounds preserved across post-fit rebuild** (2026-08-08).
   User reported (2026-08-08 09:58): "fit主面板点击fit后，振子vary的范围都
   变成初始值了". Same class of bug as the vary snap-back (Unreleased,

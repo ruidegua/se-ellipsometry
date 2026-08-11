@@ -28,6 +28,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import numpy as np
+
+from .layout import _left_panel_width
 from matplotlib.figure import Figure
 
 from se_ellipsometry.core.dispersion import DISPERSION_PRESETS
@@ -51,8 +53,12 @@ from se_ellipsometry.optics.se_forward import generate
 class GeneratorTab:
     """Tab 1: build a multi-layer structure, generate Psi/Delta, plot."""
 
-    def __init__(self, parent: tk.Misc):
+    def __init__(self, parent: tk.Misc, screen_width: int = 1920):
         self.frame = ttk.Frame(parent)
+        # Screen width passed in from App so the left control panel
+        # sizes adaptively (430 px on normal/large screens, shrinks on
+        # small displays). See _left_panel_width() in layout.py.
+        self.screen_width = screen_width
 
         # Default: bare substrate (semi-inf Cauchy) + air. No middle film.
         # User can add layers via "+ Middle layer" button.
@@ -140,7 +146,7 @@ class GeneratorTab:
         # wrapper (which has minsize) around the ttk.Frame content.
         # Match the fit panel's 430 px width so the same row widths fit
         # comfortably across both panels.
-        left_outer = tk.Frame(middle, width=430, height=1)
+        left_outer = tk.Frame(middle, width=_left_panel_width(self.screen_width), height=1)
         left_outer.pack(side="left", fill="y", padx=4, ipadx=4)
         left_outer.pack_propagate(False)  # honour the explicit width
         left = ttk.Frame(left_outer)
