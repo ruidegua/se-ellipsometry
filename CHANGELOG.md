@@ -8,6 +8,42 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 ### Fixed
+- **GUI: db RI source selection lost after Fit** (2026-08-11).
+  User reported (2026-08-11 18:34): "fit主面板，如果RI source用的是
+  db数据，选择好db数据后，拟合过程db数据会变成默认值，之前设置的
+  db失效". When a layer had `source='db'` and the user picked a
+  specific entry (shelf / book / page), the entry silently reverted
+  to the first option of the (shelf, book) on every widget rebuild
+  -- including the rebuild triggered by `_sync_fitted_to_gui` after
+  Fit.
+  Root cause: in `shared_widgets._build_db_settings`, `update_pages`
+  compared `page_var.get()` (which stored the **bare** page name like
+  `"SomeOtherPage"`) against `options` (which stored the **formatted**
+  display strings like `"SomeOtherPage ()"`). The two never matched,
+  so the `if page_var.get() not in options` branch always fired and
+  reset `page_var` to `options[0]`, then `layer.db_page = options[0]
+  .split(" ")[0]` silently changed the layer's stored page to the
+  first option.
+  Fix: match against the **bare-name** list (`pages` not `options`),
+  restoring the user's previous selection even when it's not the first
+  option. Falls back to the first option only when the user's
+  previous page no longer exists in the (shelf, book) context (e.g.
+  user changed shelf/book).
+  2 new regression tests in `tests/test_phase4_gui.py`:
+    - `test_db_source_preserves_user_selection_across_rebuild` --
+      picks "SomeOtherPage" (non-first), rebuilds, verifies the
+      page combobox + layer.db_page are preserved.
+    - `test_db_source_first_option_also_preserved` -- belt-and-
+      suspenders for the common case (picks the first option).
+  Files: `src/se_ellipsometry/gui/shared_widgets.py` +
+  `tests/test_phase4_gui.py`. 2 new tests pass; no regressions in
+  the 13 layout_helpers tests or in the 7-8 pre-existing
+  test_phase4_gui failures (those are baseline issues unrelated to
+  this fix).
+
+## [Unreleased]
+
+### Fixed
 - **GUI: adaptive window layout + Linux Mint maximize fallback**
   (2026-08-11). User reported on 1280x800 Linux Mint after the
   refactored GUI was launched: the se-ellipsometry window had the

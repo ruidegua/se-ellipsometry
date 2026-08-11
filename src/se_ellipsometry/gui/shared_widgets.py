@@ -677,9 +677,29 @@ def _build_db_settings(
         options = [f"{p} ({sub})" for p, sub in pages]
         page_cb["values"] = options
         if pages:
-            first = f"{pages[0][0]} ({pages[0][1]})"
-            if page_var.get() not in options:
-                page_var.set(first)
+            # Restore the user's previous selection by bare page name.
+            # Before this fix, page_var stored the bare name (e.g.
+            # "Aspnes") while options stored the formatted display
+            # (e.g. "Aspnes ()"), so the `not in options` check always
+            # returned True and silently reset page_var to options[0].
+            # Net effect: if the user had picked a non-first page (e.g.
+            # "Green-2017"), the rebuild after Fit (or any
+            # _render_layer_widgets) reset their selection to the first
+            # option of the shelf/book, and layer.db_page silently
+            # became that first option's bare name. Comparing against
+            # the bare-name list fixes this without changing the
+            # formatted display.
+            prev = layer.db_page
+            match = None
+            for opt, (p, _sub) in zip(options, pages):
+                if p == prev:
+                    match = opt
+                    break
+            if match is None:
+                # No match -- user changed shelf/book to a context where
+                # their old page no longer exists. Fall back to first.
+                match = options[0]
+            page_var.set(match)
         layer.db_book = book
         layer.db_page = page_var.get().split(" ")[0] if page_var.get() else ""
 

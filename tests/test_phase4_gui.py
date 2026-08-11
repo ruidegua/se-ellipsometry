@@ -1762,3 +1762,118 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "tests/test_phase4_gui.py" in str(item.fspath):
             item.add_marker(pytest.mark.gui)
+
+
+def test_db_source_preserves_user_selection_across_rebuild(tk_root):
+    """Regression test: when a layer has source='db' with a non-first
+    page selected, the layer's db_shelf / db_book / db_page must
+    survive a _build_db_settings rebuild (which is what happens after
+    Fit via _render_layer_widgets).
+
+    Before this fix, update_pages compared page_var (bare name like
+    'SomeOtherPage') against options (formatted like 'SomeOtherPage ()'),
+    which never matched, so the rebuild silently reset page_var to
+    options[0] and layer.db_page to the first page's bare name. The
+    user-reported symptom was that the carefully selected db entry
+    "became the default value" after Fit.
+
+    The fix matches against the bare-name list so the user's previous
+    selection is restored even when it's not the first option.
+    """
+    from se_ellipsometry.core.layer import layer_substrate
+    from se_ellipsometry.gui.shared_widgets import _build_db_settings
+
+    # Layer with a specific non-first db selection
+    layer = layer_substrate(source="db")
+    layer.db_shelf = "main"
+    layer.db_book = "Si"
+    layer.db_page = "SomeOtherPage"  # NOT the first page ("Aspnes")
+
+    # Mock db tree with multiple pages under "main"/"Si". First page
+    # is the one the buggy code would silently reset to.
+    mock_tree = {
+        "main": {
+            "Si": [
+                ("Aspnes", ""),
+                ("SomeOtherPage", ""),
+            ],
+        },
+    }
+
+    def mock_provider():
+        return mock_tree
+
+    parent = ttk.Frame(tk_root)
+    parent.pack()
+    _build_db_settings(parent, layer, layer_idx=0, db_tree_provider=mock_provider)
+    tk_root.update_idletasks()
+
+    # The fix: layer.db_page should still be "SomeOtherPage" after
+    # _build_db_settings's update_pages() runs at the end of setup.
+    assert layer.db_page == "SomeOtherPage", (
+        f"layer.db_page was reset to {layer.db_page!r} after rebuild; "
+        f"expected 'SomeOtherPage' (the user's selection)"
+    )
+    assert layer.db_book == "Si", f"layer.db_book reset to {layer.db_book!r}"
+    assert layer.db_shelf == "main", f"layer.db_shelf reset to {layer.db_shelf!r}"
+
+    # Find the page Combobox in the rebuilt widget tree and verify it
+    # shows the formatted version of the user's selection (not the first
+    # option's formatted version).
+    def find_comboboxes(widget):
+        results = []
+        for child in widget.winfo_children():
+            if isinstance(child, ttk.Combobox):
+                results.append(child)
+            results.extend(find_comboboxes(child))
+        return results
+
+    # The page combobox is the last Combobox built by _build_db_settings
+    # (after shelf and book). All three live as direct children of the
+    # row Frames, so a recursive walk returns them in tree order.
+    all_cbs = find_comboboxes(parent)
+    assert len(all_cbs) >= 3, (
+        f"expected >= 3 comboboxes (shelf/book/page), got {len(all_cbs)}"
+    )
+    page_cb = all_cbs[-1]
+    page_values = list(page_cb["values"])
+    assert page_values == ["Aspnes ()", "SomeOtherPage ()"], (
+        f"unexpected page combobox values: {page_values}"
+    )
+    assert page_cb.get() == "SomeOtherPage ()", (
+        f"page combobox shows {page_cb.get()!r}; "
+        f"expected 'SomeOtherPage ()' (the user's selection)"
+    )
+
+
+def test_db_source_first_option_also_preserved(tk_root):
+    """Companion test: if the user picked the FIRST page option, that
+    must also survive the rebuild. (Belt-and-suspenders so a future
+    fix doesn't accidentally break the common case while fixing the
+    edge case.)
+    """
+    from se_ellipsometry.core.layer import layer_substrate
+    from se_ellipsometry.gui.shared_widgets import _build_db_settings
+
+    layer = layer_substrate(source="db")
+    layer.db_shelf = "main"
+    layer.db_book = "Si"
+    layer.db_page = "Aspnes"  # first option
+
+    mock_tree = {
+        "main": {
+            "Si": [
+                ("Aspnes", ""),
+                ("SomeOtherPage", ""),
+            ],
+        },
+    }
+
+    parent = ttk.Frame(tk_root)
+    parent.pack()
+    _build_db_settings(parent, layer, layer_idx=0, db_tree_provider=lambda: mock_tree)
+    tk_root.update_idletasks()
+
+    assert layer.db_page == "Aspnes"
+    assert layer.db_book == "Si"
+    assert layer.db_shelf == "main"
