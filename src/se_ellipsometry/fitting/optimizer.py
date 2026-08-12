@@ -31,9 +31,11 @@ from scipy.optimize import differential_evolution, least_squares
 
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting.batched_residuals import (
+    bare_film_db_residuals,
     bare_film_residuals,
     bare_substrate_residuals,
     can_use_batched,
+    can_use_batched_db_film,
     can_use_batched_film,
 )
 from se_ellipsometry.fitting.results import (
@@ -139,10 +141,13 @@ def _build_residual_fn(
     Priority:
         1. ``can_use_batched(stack)`` -> bare-substrate 2-medium vectorized
         2. ``can_use_batched_film(stack)`` -> air|film|substrate 3-medium
-           vectorized
-        3. refellips fallback (Python for-loop over wavelengths)
+           vectorized (model substrate)
+        3. ``can_use_batched_db_film(stack)`` -> air|film|db-substrate
+           vectorized (db substrate, refractiveindex.info lookup cached
+           on the layer after the first call)
+        4. refellips fallback (Python for-loop over wavelengths)
 
-    Both fast paths are fully vectorized across wavelengths and are
+    All three fast paths are fully vectorized across wavelengths and are
     ~50-300x faster than refellips per forward eval.
     """
     setters = [s for _, _, s in var_info]
@@ -180,6 +185,24 @@ def _build_residual_fn(
             )
 
         return residuals_film
+
+    if can_use_batched_db_film(structure):
+        substrate = structure.layers[0]
+        film = structure.layers[1]
+
+        def residuals_db_film(x):
+            return bare_film_db_residuals(
+                x,
+                film=film,
+                substrate=substrate,
+                wavelength_nm=wavelength_nm,
+                aoi_deg=aoi_deg,
+                psi_meas=psi_meas,
+                delta_meas=delta_meas,
+                varying_param_setters=setters,
+            )
+
+        return residuals_db_film
 
     # Fallback: refellips Python for-loop (slow but works for any stack)
     def residuals_slow(x):

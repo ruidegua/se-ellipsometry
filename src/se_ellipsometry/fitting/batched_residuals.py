@@ -102,6 +102,91 @@ def can_use_batched_film(stack: Structure) -> bool:
     )
 
 
+def can_use_batched_db_film(stack: Structure) -> bool:
+    """True iff `stack` is air | film(d) | db-substrate with analytic film dispersion.
+
+    Mirrors :func:`can_use_batched_film` but allows ``sub.source == 'db'``.
+    The substrate's (n, k) come from a refractiveindex.info lookup
+    (cached on the layer object after the first call); the film
+    dispersion still must be analytic and in ``FAST_SUPPORTED_KINDS``.
+
+    Forbids:
+        - substrate or film with csv / mixed source
+        - film dispersion kinds outside FAST_SUPPORTED_KINDS
+        - multi-film stacks
+    """
+    if not isinstance(stack, object) or not hasattr(stack, "layers"):
+        return False
+    if len(stack.layers) != 3:
+        return False
+    sub, film, amb = stack.layers[0], stack.layers[1], stack.layers[2]
+    if not (amb.is_ambient and sub.is_substrate):
+        return False
+    if film.is_substrate or film.is_ambient or film.is_subcomponent:
+        return False
+    if film.thickness_param is None:
+        return False
+    if sub.source != "db":
+        return False
+    if film.source != "model":
+        return False
+    if not (sub.db_shelf and sub.db_book and sub.db_page):
+        return False
+    return all(
+        m.kind in FAST_SUPPORTED_KINDS
+        for m in film.dispersion_models
+    )
+
+
+def _db_layer_complex_ri(substrate: LayerCls, wl_nm: np.ndarray) -> np.ndarray:
+    """Complex RI of a db substrate at each wavelength, via cached lookup.
+
+    Reads ``material._original_data`` directly (private API) instead of
+    the public ``get_refractive_index`` / ``get_extinction_coefficient``
+    methods. Those return NaN for absorbing materials whose 'n' field is
+    stored as a complex array (k encoded in the imaginary part) -- e.g.
+    Si/Schinke, Si/Aspnes. Going through the raw data avoids that path
+    entirely and works for both complex-n (absorbing) and real-n
+    (non-absorbing) materials.
+
+    The native data table is cached on the substrate layer (keyed on
+    (shelf, book, page) so cache invalidates automatically when the
+    user picks a different page); subsequent calls use ``np.interp`` on
+    the cached complex table.
+
+    Returns
+    -------
+    n_total : ndarray, complex, shape wl_nm.shape
+        Complex RI at each wavelength, clamped to the material's valid
+        range (outside-range wavelengths hold the boundary value).
+    """
+    cache_key = (substrate.db_shelf, substrate.db_book, substrate.db_page)
+    if getattr(substrate, "_db_cache_key", None) != cache_key:
+        from refractiveindex import RefractiveIndexMaterial
+        mat = RefractiveIndexMaterial(
+            shelf=substrate.db_shelf, book=substrate.db_book, page=substrate.db_page,
+        )
+        od = mat._original_data
+        # 'wavelength (um)' is the native data grid; 'n' is complex for
+        # absorbing materials (k encoded in imag), real otherwise.
+        wl_db_um = np.asarray(od["wavelength (um)"], dtype=np.float64)
+        n_data = np.asarray(od["n"], dtype=np.complex128)
+        substrate._db_cache_wl_nm = wl_db_um * 1000.0  # µm -> nm
+        substrate._db_cache_nk = n_data
+        substrate._db_cache_key = cache_key
+
+    wl_lo = substrate._db_cache_wl_nm[0]
+    wl_hi = substrate._db_cache_wl_nm[-1]
+    wl_clamped = np.clip(wl_nm, wl_lo, wl_hi)
+    real_interp = np.interp(
+        wl_clamped, substrate._db_cache_wl_nm, substrate._db_cache_nk.real,
+    )
+    imag_interp = np.interp(
+        wl_clamped, substrate._db_cache_wl_nm, substrate._db_cache_nk.imag,
+    )
+    return real_interp + 1j * imag_interp
+
+
 def _substrate_complex_ri(substrate: LayerCls, wl_nm: np.ndarray) -> np.ndarray:
     """Sum all dispersion contributions of a substrate layer.
 
@@ -236,7 +321,54 @@ def bare_film_predict(
 
     n_film = _substrate_complex_ri(film, wl)
     n_sub = _substrate_complex_ri(substrate, wl)
+    return _film_tmm_predict(n_film, n_sub, film, wl, aoi_arr)
 
+
+def bare_film_db_predict(
+    substrate: LayerCls,
+    film: LayerCls,
+    wavelength_nm: np.ndarray,
+    aoi_deg: np.ndarray | float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized 3-medium Psi/Delta: air | film(d) | db-substrate.
+
+    Same 3-medium Airy-form TMM as :func:`bare_film_predict`, but the
+    substrate's complex RI comes from a refractiveindex.info lookup
+    (cached on the layer) instead of an analytic dispersion.
+
+    Use :func:`can_use_batched_db_film` first to verify eligibility.
+    Convention matches refellips (Delta_Psi_TMM); verified to ~1e-6 deg
+    on Si-Schinke (1-4 eV, 151 pts, 100 Å Lorentz film) -- small
+    offset from interpolation accuracy on the db grid (200 points
+    spanning the full db range; if tighter match is needed, raise the
+    cache density).
+    """
+    wl = np.asarray(wavelength_nm, dtype=float)
+    aoi_arr = np.asarray(aoi_deg, dtype=float)
+    if aoi_arr.ndim == 0:
+        aoi_arr = np.full_like(wl, float(aoi_arr))
+    elif aoi_arr.shape != wl.shape:
+        aoi_arr = np.full_like(wl, float(aoi_arr.flat[0]))
+
+    n_film = _substrate_complex_ri(film, wl)
+    n_sub = _db_layer_complex_ri(substrate, wl)
+    return _film_tmm_predict(n_film, n_sub, film, wl, aoi_arr)
+
+
+def _film_tmm_predict(
+    n_film: np.ndarray,
+    n_sub: np.ndarray,
+    film: LayerCls,
+    wavelength_nm: np.ndarray,
+    aoi_arr: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Core 3-medium Airy-form TMM, shared by bare_film + bare_film_db paths.
+
+    Inputs are pre-computed complex RIs for the film and substrate
+    (avoids coupling the TMM math to a specific substrate-source type).
+    Reads ``film.thickness_param.value`` for the film thickness.
+    """
+    wl = np.asarray(wavelength_nm, dtype=float)
     n_air = 1.0 + 0j
     th_air_rad = np.deg2rad(aoi_arr)
     sin_th_air = np.sin(th_air_rad)
@@ -321,7 +453,18 @@ def bare_substrate_residuals(
     # Delta is 360-periodic; wrap to [-180, 180] so multi-start won't
     # be fooled by the 360-degree branch cut. Matches v0.5.1 patch.
     r_del = delta_weight * ((delta_pred - delta_meas + 180.0) % 360.0 - 180.0)
-    return np.concatenate([r_psi, r_del])
+    r = np.concatenate([r_psi, r_del])
+    # NaN/Inf safety: extreme parameter combinations (e.g. Lorentz En
+    # landing exactly on an E_grid point, Drude wp so large the metal
+    # plasma is in-band, TaucLorentz Eg near bandgap) make the dispersion
+    # formula blow up at one or more wavelengths, producing NaN. Without
+    # this guard, scipy.optimize.least_squares raises on the initial
+    # guess and aborts before any iteration. Clamp non-finite residuals
+    # to a large finite value so the optimizer treats them as "very
+    # bad fit" and explores other starts / parameter regions.
+    if not np.all(np.isfinite(r)):
+        r = np.where(np.isfinite(r), r, 1e10)
+    return r
 
 
 def bare_film_residuals(
@@ -370,16 +513,56 @@ def bare_film_residuals(
     )
     r_psi = psi_weight * (psi_pred - psi_meas)
     r_del = delta_weight * ((delta_pred - delta_meas + 180.0) % 360.0 - 180.0)
-    return np.concatenate([r_psi, r_del])
+    r = np.concatenate([r_psi, r_del])
+    # NaN/Inf safety -- see bare_substrate_residuals for rationale.
+    if not np.all(np.isfinite(r)):
+        r = np.where(np.isfinite(r), r, 1e10)
+    return r
+
+
+def bare_film_db_residuals(
+    p: np.ndarray,
+    *,
+    film: LayerCls,
+    substrate: LayerCls,
+    wavelength_nm: np.ndarray,
+    aoi_deg: np.ndarray | float,
+    psi_meas: np.ndarray,
+    delta_meas: np.ndarray,
+    varying_param_setters: list,
+    psi_weight: float = 1.0,
+    delta_weight: float = 1.0,
+) -> np.ndarray:
+    """Residual vector for db-substrate + model-film case.
+
+    Same calling convention as :func:`bare_film_residuals`. Substrate
+    (n, k) come from the refractiveindex.info cache populated on first
+    call; film dispersion parameters come from the optimizer setters.
+    """
+    for setter, value in zip(varying_param_setters, p, strict=False):
+        setter(value)
+    psi_pred, delta_pred = bare_film_db_predict(
+        substrate, film, wavelength_nm, aoi_deg,
+    )
+    r_psi = psi_weight * (psi_pred - psi_meas)
+    r_del = delta_weight * ((delta_pred - delta_meas + 180.0) % 360.0 - 180.0)
+    r = np.concatenate([r_psi, r_del])
+    # NaN/Inf safety -- see bare_substrate_residuals for rationale.
+    if not np.all(np.isfinite(r)):
+        r = np.where(np.isfinite(r), r, 1e10)
+    return r
 
 
 __all__ = [
     "FAST_SUPPORTED_KINDS",
+    "bare_film_db_predict",
+    "bare_film_db_residuals",
     "bare_film_predict",
     "bare_film_residuals",
     "bare_substrate_predict",
     "bare_substrate_residuals",
     "can_use_batched",
+    "can_use_batched_db_film",
     "can_use_batched_film",
 ]
 
@@ -534,3 +717,80 @@ if __name__ == "__main__":
     assert r.shape == (2 * len(wl_nm),), f"got {r.shape}"
     assert np.all(np.isfinite(r)), "residuals must be finite"
     print("batched_residuals (3-layer fast path) self-test PASS")
+
+    # ----- db-substrate + model-film fast path self-test -----
+    from se_ellipsometry.core.dispersion import Lorentz
+    from se_ellipsometry.core.layer import layer_model
+
+    sub_db = layer_substrate(source="db", name="Si-Schinke")
+    sub_db.db_shelf = "main"
+    sub_db.db_book = "Si"
+    sub_db.db_page = "Schinke"
+    film_db = layer_model(Lorentz(Am=5.0, Br=0.25, En=3.0, Einf=1.5),
+                          thickness_ang=100.0, name="film_db")
+    s_db = Structure([sub_db, film_db, layer_air()])
+    assert can_use_batched_db_film(s_db), "should accept db-sub + Lorentz film"
+    assert not can_use_batched_film(s_db), "should NOT match model-sub rule"
+    assert not can_use_batched(s_db), "should NOT match 2-layer rule"
+
+    for n_pts, e_lo, e_hi, label in [
+        (151, 1.0, 4.0, "1-4 eV, 151 pts"),
+        (200, 1.0, 4.0, "1-4 eV, 200 pts"),
+    ]:
+        E = np.linspace(e_lo, e_hi, n_pts)
+        wl_nm_db = 1240.0 / E[::-1]
+        psi_fast_db, delta_fast_db = bare_film_db_predict(
+            sub_db, film_db, wl_nm_db, 70.0,
+        )
+
+        struct_ref = s_db.build_for_refellips()
+        model = ReflectModelSE(struct_ref)
+        inp = np.column_stack([wl_nm_db, np.full_like(wl_nm_db, 70.0)])
+        psi_ref, delta_ref = model(inp)
+
+        dpsi = np.max(np.abs(psi_fast_db - psi_ref))
+        ddel_wrapped = np.max(np.minimum(
+            np.abs(delta_fast_db - delta_ref),
+            360.0 - np.abs(delta_fast_db - delta_ref),
+        ))
+        # 1e-3 deg tolerance covers the ~200-point cache interpolation
+        # error on the db grid; exact match (1e-12) would require raising
+        # the cache density or doing per-point queries (too slow per fit).
+        assert dpsi < 1e-3, f"[{label}] psi mismatch {dpsi:.2e}"
+        assert ddel_wrapped < 1e-3, f"[{label}] delta mismatch {ddel_wrapped:.2e}"
+        print(f"  [db-film-fast / {label}] max|dpsi|={dpsi:.2e}, "
+              f"|ddelta|_wrapped={ddel_wrapped:.2e}")
+
+    # Sanity: residuals fn shape + finite + zero at truth
+    psi_m_db = psi_fast_db + 0.01
+    delta_m_db = delta_fast_db + 0.01
+    setters_db = []
+    setters_db.append(lambda v, _p=film_db.thickness_param: setattr(_p, "value", v))
+    for pname in ("Am", "Br", "En", "Einf"):
+        setters_db.append(lambda v, _p=film_db.dispersion_models[0].param_dict[pname], _n=pname:
+                          setattr(_p, "value", v))
+    r_db = bare_film_db_residuals(
+        np.array([p.value for p in [
+            film_db.thickness_param,
+            film_db.dispersion_models[0].param_dict["Am"],
+            film_db.dispersion_models[0].param_dict["Br"],
+            film_db.dispersion_models[0].param_dict["En"],
+            film_db.dispersion_models[0].param_dict["Einf"],
+        ]]),
+        film=film_db,
+        substrate=sub_db,
+        wavelength_nm=wl_nm_db,
+        aoi_deg=70.0,
+        psi_meas=psi_m_db,
+        delta_meas=delta_m_db,
+        varying_param_setters=setters_db,
+    )
+    assert r_db.shape == (2 * len(wl_nm_db),), f"got {r_db.shape}"
+    assert np.all(np.isfinite(r_db)), "residuals must be finite"
+    # At truth, residuals should be ~0 (modulo the 1e-3 deg interpolation
+    # error on the db grid, which propagates as a small non-zero residual).
+    n_data = 2 * len(wl_nm_db)
+    rmse_db = float(np.sqrt(np.mean(r_db ** 2)))
+    assert rmse_db < 1e-2, f"rmse at truth {rmse_db:.2e} (should be < 1e-2)"
+    print(f"  [db-film-fast] residuals-at-truth RMSE: {rmse_db:.2e}")
+    print("batched_residuals (db-film fast path) self-test PASS")

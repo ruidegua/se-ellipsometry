@@ -5,11 +5,14 @@ Phase 3: re-exports live.
 
 from se_ellipsometry.fitting.batched_residuals import (
     FAST_SUPPORTED_KINDS,
+    bare_film_db_predict,
+    bare_film_db_residuals,
     bare_film_predict,
     bare_film_residuals,
     bare_substrate_predict,
     bare_substrate_residuals,
     can_use_batched,
+    can_use_batched_db_film,
     can_use_batched_film,
 )
 from se_ellipsometry.fitting.optimizer import (
@@ -26,11 +29,14 @@ from se_ellipsometry.fitting.results import (
 __all__ = [
     "FAST_SUPPORTED_KINDS",
     "FitResult",
+    "bare_film_db_predict",
+    "bare_film_db_residuals",
     "bare_film_predict",
     "bare_film_residuals",
     "bare_substrate_predict",
     "bare_substrate_residuals",
     "can_use_batched",
+    "can_use_batched_db_film",
     "can_use_batched_film",
     "collect_varying_params",
     "fit",
