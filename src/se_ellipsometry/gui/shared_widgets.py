@@ -646,6 +646,13 @@ def _build_db_settings(
         row, textvariable=shelf_var, values=shelves, state="readonly", width=12,
     )
     shelf_cb.pack(side="left", padx=2)
+    # Wavelength range of the selected page, shown on the right side of
+    # the shelf row. Lives next to the shelf combobox (uses the leftover
+    # horizontal space).
+    lambda_var = tk.StringVar(value="")
+    ttk.Label(row, textvariable=lambda_var, foreground="gray").pack(
+        side="right", padx=4,
+    )
 
     row2 = ttk.Frame(parent)
     row2.pack(side="top", fill="x", padx=2, pady=2)
@@ -653,6 +660,12 @@ def _build_db_settings(
     book_var = tk.StringVar(value=layer.db_book)
     book_cb = ttk.Combobox(row2, textvariable=book_var, width=20)
     book_cb.pack(side="left", padx=2)
+    # Energy range of the selected page, shown on the right side of the
+    # book row.
+    energy_var = tk.StringVar(value="")
+    ttk.Label(row2, textvariable=energy_var, foreground="gray").pack(
+        side="right", padx=4,
+    )
 
     row3 = ttk.Frame(parent)
     row3.pack(side="top", fill="x", padx=2, pady=2)
@@ -661,44 +674,43 @@ def _build_db_settings(
     page_cb = ttk.Combobox(row3, textvariable=page_var, width=20)
     page_cb.pack(side="left", padx=2)
 
-    # Wavelength / energy range display: shows the data range of the
-    # currently selected refractiveindex.info page. Lives on the right
-    # side of the page row (uses the leftover horizontal space).
-    range_var = tk.StringVar(value="")
-    ttk.Label(row3, textvariable=range_var, foreground="gray").pack(
-        side="right", padx=4,
-    )
-
     def _update_range_display(*_):
-        """Query the page's wavelength_range and render as 'λ: a–b µm | E: c–d eV'.
+        """Query the page's wavelength range via refractiveindex and render
+        into two labels: wavelength on the shelf row, energy on the book
+        row. Both come from the same source (the page's data range).
 
-        Errors (package missing, page missing, network not yet primed)
-        are swallowed and shown as a muted hint -- the user still sees
-        the picker working, just without range info.
+        The refractiveindex package exposes `get_wl_range(unit=...)`
+        (default 'nm'; also supports 'um' and 'eV'). We use the 'nm'
+        variant and convert to eV via E(eV) = 1.23984193 / lambda_um --
+        avoids depending on the package's eV-output ordering.
         """
         shelf = shelf_var.get()
         book = book_var.get()
         page = layer.db_page
         if not (shelf and book and page):
-            range_var.set("")
+            lambda_var.set("")
+            energy_var.set("")
             return
         try:
             from refractiveindex import RefractiveIndexMaterial
             mat = RefractiveIndexMaterial(
                 shelf=shelf, book=book, page=page,
             )
-            wl_min_um, wl_max_um = mat.wavelength_range
+            wl_min_nm, wl_max_nm = mat.get_wl_range(unit="nm")
         except Exception as ex:
-            range_var.set(f"\u03bb range: n/a ({type(ex).__name__})")
+            lambda_var.set(f"\u03bb: n/a ({type(ex).__name__})")
+            energy_var.set("")
             return
-        # 1 eV = 1.23984193 um (E*eV = 1.23984193 / lambda_um).
-        # Longest wavelength -> lowest energy.
+        wl_min_um = wl_min_nm / 1000.0
+        wl_max_um = wl_max_nm / 1000.0
+        # 1 eV = 1.23984193 um. Longest wavelength -> lowest energy.
         e_min = 1.23984193 / wl_max_um
         e_max = 1.23984193 / wl_min_um
-        range_var.set(
-            f"\u03bb: {wl_min_um:g}\u2013{wl_max_um:g} \u00b5m"
-            f"  |  E: {e_min:.2f}\u2013{e_max:.2f} eV"
+        lambda_var.set(
+            f"\u03bb: {wl_min_nm:.0f}\u2013{wl_max_nm:.0f} nm"
+            f"  ({wl_min_um:.3f}\u2013{wl_max_um:.3f} \u00b5m)"
         )
+        energy_var.set(f"E: {e_min:.2f}\u2013{e_max:.2f} eV")
 
     def update_books(*_):
         shelf = shelf_var.get()
