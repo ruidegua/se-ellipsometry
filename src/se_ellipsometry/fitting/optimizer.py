@@ -33,10 +33,12 @@ from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting.batched_residuals import (
     bare_film_db_residuals,
     bare_film_residuals,
+    bare_film_stack_residuals,
     bare_substrate_residuals,
     can_use_batched,
     can_use_batched_db_film,
     can_use_batched_film,
+    can_use_batched_stack,
 )
 from se_ellipsometry.fitting.results import (
     FitResult,
@@ -203,6 +205,24 @@ def _build_residual_fn(
             )
 
         return residuals_db_film
+
+    if can_use_batched_stack(structure):
+        substrate = structure.layers[0]
+        films = structure.layers[1:-1]
+
+        def residuals_stack(x):
+            return bare_film_stack_residuals(
+                x,
+                films=films,
+                substrate=substrate,
+                wavelength_nm=wavelength_nm,
+                aoi_deg=aoi_deg,
+                psi_meas=psi_meas,
+                delta_meas=delta_meas,
+                varying_param_setters=setters,
+            )
+
+        return residuals_stack
 
     # Fallback: refellips Python for-loop (slow but works for any stack)
     def residuals_slow(x):

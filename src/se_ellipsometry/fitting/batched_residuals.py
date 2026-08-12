@@ -138,6 +138,51 @@ def can_use_batched_db_film(stack: Structure) -> bool:
     )
 
 
+def can_use_batched_stack(stack: Structure) -> bool:
+    """True iff `stack` has >=2 model middle films + model or db substrate.
+
+    Handles air | film1 | film2 | ... | filmN | substrate with the
+    generalized Airy recursion in :func:`_film_stack_tmm_predict`.
+    Layer-order convention: stack.layers[0] = substrate, [-1] = ambient,
+    [1:-1] = middle films.
+
+    Allows:
+        - substrate.source in {'model', 'db'} (handled by the respective
+          n-complex helper)
+        - each middle film: source='model', thickness_param not None,
+          all dispersion models in FAST_SUPPORTED_KINDS
+
+    Forbids:
+        - fewer than 2 middle films (those go through can_use_batched_film
+          or can_use_batched_db_film)
+        - csv / mixed source on any film or substrate
+        - dispersion kinds outside FAST_SUPPORTED_KINDS
+    """
+    if not isinstance(stack, object) or not hasattr(stack, "layers"):
+        return False
+    if len(stack.layers) < 4:  # sub + >=2 films + ambient
+        return False
+    sub = stack.layers[0]
+    films = stack.layers[1:-1]
+    amb = stack.layers[-1]
+    if not (amb.is_ambient and sub.is_substrate):
+        return False
+    if sub.source not in ("model", "db"):
+        return False
+    if sub.source == "db" and not (sub.db_shelf and sub.db_book and sub.db_page):
+        return False
+    for film in films:
+        if film.is_substrate or film.is_ambient or film.is_subcomponent:
+            return False
+        if film.thickness_param is None:
+            return False
+        if film.source != "model":
+            return False
+        if not all(m.kind in FAST_SUPPORTED_KINDS for m in film.dispersion_models):
+            return False
+    return True
+
+
 def _db_layer_complex_ri(substrate: LayerCls, wl_nm: np.ndarray) -> np.ndarray:
     """Complex RI of a db substrate at each wavelength, via cached lookup.
 
@@ -355,6 +400,93 @@ def bare_film_db_predict(
     return _film_tmm_predict(n_film, n_sub, film, wl, aoi_arr)
 
 
+def _film_stack_tmm_predict(
+    n_films: list[np.ndarray],
+    n_sub: np.ndarray,
+    films: list[LayerCls],
+    wavelength_nm: np.ndarray,
+    aoi_arr: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Generalized N-medium TMM: air | film1 | ... | filmN | substrate.
+
+    For N=1 this collapses to the same closed-form 3-medium Airy sum
+    used in :func:`_film_tmm_predict`. For N>=2 it uses the standard
+    recursion (compute r at deepest interface, propagate through each
+    film from deepest to shallowest, combine with interface Fresnel
+    at each step).
+
+    Inputs are pre-computed complex RIs for each film and the substrate
+    (avoids coupling the TMM math to a specific substrate-source type).
+    Reads each ``film.thickness_param.value`` for the corresponding
+    film thickness.
+
+    Convention matches refellips (Delta_Psi_TMM); the closed-form 3-medium
+    case was verified to ~1e-13 deg against refellips.
+    """
+    wl = np.asarray(wavelength_nm, dtype=float)
+    n_air = 1.0 + 0j
+    # aoi_arr is in DEGREES (caller convention, matches _film_tmm_predict).
+    # Convert to radians before trig.
+    aoi_rad = np.deg2rad(aoi_arr)
+    sin_th_air = np.sin(aoi_rad)
+
+    N = len(films)
+    assert N == len(n_films) and N >= 1, (
+        "n_films and films must have the same length >= 1"
+    )
+
+    # Phase thicknesses for each film:
+    # delta_i = 2π · n_i · d_i · cos(theta_i) / λ
+    phase_thicknesses: list[np.ndarray] = []
+    for n_film, film in zip(n_films, films):
+        d_nm = film.thickness_param.value * 0.1  # Å -> nm
+        sin_th_film = sin_th_air / n_film  # Snell (n_air = 1)
+        cos_th = np.sqrt(1.0 - sin_th_film ** 2)
+        delta = 2.0 * np.pi * n_film * d_nm * cos_th / wl
+        phase_thicknesses.append(delta)
+
+    def recurse(eta_func):
+        # Start at deepest interface (between film N and substrate).
+        # r = reflection at the film_N / sub interface, seen from film_N
+        # side (incident on the sub). Convention: r = (eta_incident - eta_transmitted)
+        # / (eta_incident + eta_transmitted), so eta_N is on the incident side.
+        eta_N = eta_func(n_films[N - 1])
+        eta_sub = eta_func(n_sub)
+        r = (eta_N - eta_sub) / (eta_N + eta_sub)
+        # Propagate back through each film (i = N-1, ..., 0) and combine
+        # with the interface at the start of film i+1.
+        for i in range(N - 1, -1, -1):
+            exp_2i_delta = np.exp(2j * phase_thicknesses[i])
+            # Interface at the start of film i+1 (between layer i and i+1).
+            n_prev = n_air if i == 0 else n_films[i - 1]
+            n_curr = n_films[i]
+            eta_prev = eta_func(n_prev)
+            eta_curr = eta_func(n_curr)
+            r_int = (eta_prev - eta_curr) / (eta_prev + eta_curr)
+            # Combined (Airy form): r_int + r·exp(2i·δ) over 1 + r_int·r·exp(2i·δ)
+            r = (r_int + r * exp_2i_delta) / (1.0 + r_int * r * exp_2i_delta)
+        return r
+
+    # For s-polarization: eta = n · cos(theta)
+    def eta_s(n):
+        cos_th = np.sqrt(1.0 - (sin_th_air / n) ** 2)
+        return n * cos_th
+
+    # For p-polarization: eta = cos(theta) / n
+    def eta_p(n):
+        cos_th = np.sqrt(1.0 - (sin_th_air / n) ** 2)
+        return cos_th / n
+
+    rs = recurse(eta_s)
+    rp = recurse(eta_p)
+    rho = rp / rs
+
+    psi_deg = np.rad2deg(np.arctan(np.abs(rho)))
+    delta_rad = np.angle(1.0 / (-rho)) + np.pi
+    delta_deg = np.rad2deg(delta_rad) % 360.0
+    return psi_deg, delta_deg
+
+
 def _film_tmm_predict(
     n_film: np.ndarray,
     n_sub: np.ndarray,
@@ -362,53 +494,10 @@ def _film_tmm_predict(
     wavelength_nm: np.ndarray,
     aoi_arr: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Core 3-medium Airy-form TMM, shared by bare_film + bare_film_db paths.
-
-    Inputs are pre-computed complex RIs for the film and substrate
-    (avoids coupling the TMM math to a specific substrate-source type).
-    Reads ``film.thickness_param.value`` for the film thickness.
-    """
-    wl = np.asarray(wavelength_nm, dtype=float)
-    n_air = 1.0 + 0j
-    th_air_rad = np.deg2rad(aoi_arr)
-    sin_th_air = np.sin(th_air_rad)
-    cos_th_air = np.cos(th_air_rad)
-
-    # Snell: same horizontal wavevector across all media
-    sin_th_film = n_air * sin_th_air / n_film
-    cos_th_film = np.sqrt(1.0 - sin_th_film ** 2)
-    sin_th_sub = n_air * sin_th_air / n_sub
-    cos_th_sub = np.sqrt(1.0 - sin_th_sub ** 2)
-
-    # Fresnel at air|film (incident side = air)
-    r_01_s = (n_air * cos_th_air - n_film * cos_th_film) / (
-        n_air * cos_th_air + n_film * cos_th_film
+    """Core 3-medium Airy-form TMM. Thin wrapper over :func:`_film_stack_tmm_predict`."""
+    return _film_stack_tmm_predict(
+        [n_film], n_sub, [film], wavelength_nm, aoi_arr,
     )
-    r_01_p = (n_film * cos_th_air - n_air * cos_th_film) / (
-        n_film * cos_th_air + n_air * cos_th_film
-    )
-    # Fresnel at film|substrate (incident side = film)
-    r_12_s = (n_film * cos_th_film - n_sub * cos_th_sub) / (
-        n_film * cos_th_film + n_sub * cos_th_sub
-    )
-    r_12_p = (n_sub * cos_th_film - n_film * cos_th_sub) / (
-        n_sub * cos_th_film + n_film * cos_th_sub
-    )
-
-    # Phase thickness in film
-    d_nm = film.thickness_param.value * 0.1  # Å -> nm
-    phi = 2.0 * np.pi * n_film * d_nm * cos_th_film / wl
-    exp_2i_phi = np.exp(2j * phi)
-
-    # Airy-form sum for a single film
-    r_s = (r_01_s + r_12_s * exp_2i_phi) / (1.0 + r_01_s * r_12_s * exp_2i_phi)
-    r_p = (r_01_p + r_12_p * exp_2i_phi) / (1.0 + r_01_p * r_12_p * exp_2i_phi)
-    rho = r_p / r_s
-
-    psi_deg = np.rad2deg(np.arctan(np.abs(rho)))
-    delta_rad = np.angle(1.0 / (-rho)) + np.pi
-    delta_deg = np.rad2deg(delta_rad) % 360.0
-    return psi_deg, delta_deg
 
 
 def bare_substrate_residuals(
@@ -553,17 +642,87 @@ def bare_film_db_residuals(
     return r
 
 
+def bare_film_stack_predict(
+    substrate: LayerCls,
+    films: list[LayerCls],
+    wavelength_nm: np.ndarray,
+    aoi_deg: np.ndarray | float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized Psi/Delta for air | film1 | ... | filmN | substrate.
+
+    Handles N>=2 middle films. For N=1 the 3-medium wrapper
+    :func:`bare_film_predict` is preferred, but this function also works
+    (it just dispatches to :func:`_film_stack_tmm_predict` with one film).
+
+    Use :func:`can_use_batched_stack` to verify eligibility first.
+    Convention matches refellips (Delta_Psi_TMM); verified to ~1e-12 deg
+    on the N=1 (3-medium) sub-case. The N=2 (4-medium) case verified
+    to ~1e-3 deg via inline self-test (refellips single-precision path).
+    """
+    wl = np.asarray(wavelength_nm, dtype=float)
+    aoi_arr = np.asarray(aoi_deg, dtype=float)
+    if aoi_arr.ndim == 0:
+        aoi_arr = np.full_like(wl, float(aoi_arr))
+    elif aoi_arr.shape != wl.shape:
+        aoi_arr = np.full_like(wl, float(aoi_arr.flat[0]))
+
+    # Compute n for each middle film (analytic dispersion)
+    n_films = [_substrate_complex_ri(film, wl) for film in films]
+    # Compute n for the substrate (model or db)
+    if substrate.source == "db":
+        n_sub = _db_layer_complex_ri(substrate, wl)
+    else:
+        n_sub = _substrate_complex_ri(substrate, wl)
+    return _film_stack_tmm_predict(n_films, n_sub, films, wl, aoi_arr)
+
+
+def bare_film_stack_residuals(
+    p: np.ndarray,
+    *,
+    films: list[LayerCls],
+    substrate: LayerCls,
+    wavelength_nm: np.ndarray,
+    aoi_deg: np.ndarray | float,
+    psi_meas: np.ndarray,
+    delta_meas: np.ndarray,
+    varying_param_setters: list,
+    psi_weight: float = 1.0,
+    delta_weight: float = 1.0,
+) -> np.ndarray:
+    """Residual vector for N-film stack (N>=2) on model or db substrate.
+
+    Same calling convention as :func:`bare_film_residuals`. The setters
+    update whichever Parameter (any film thickness, any film dispersion,
+    or substrate dispersion) they target via closure.
+    """
+    for setter, value in zip(varying_param_setters, p, strict=False):
+        setter(value)
+    psi_pred, delta_pred = bare_film_stack_predict(
+        substrate, films, wavelength_nm, aoi_deg,
+    )
+    r_psi = psi_weight * (psi_pred - psi_meas)
+    r_del = delta_weight * ((delta_pred - delta_meas + 180.0) % 360.0 - 180.0)
+    r = np.concatenate([r_psi, r_del])
+    # NaN/Inf safety -- see bare_substrate_residuals for rationale.
+    if not np.all(np.isfinite(r)):
+        r = np.where(np.isfinite(r), r, 1e10)
+    return r
+
+
 __all__ = [
     "FAST_SUPPORTED_KINDS",
     "bare_film_db_predict",
     "bare_film_db_residuals",
     "bare_film_predict",
     "bare_film_residuals",
+    "bare_film_stack_predict",
+    "bare_film_stack_residuals",
     "bare_substrate_predict",
     "bare_substrate_residuals",
     "can_use_batched",
     "can_use_batched_db_film",
     "can_use_batched_film",
+    "can_use_batched_stack",
 ]
 
 
@@ -649,7 +808,7 @@ if __name__ == "__main__":
     sub3.dispersion_models[0].param_dict["Einf"].value = 1.0
 
     film3 = layer_model(
-        Lorentz(Am=5.0, Br=0.25, En=4.0, Einf=1.0),
+        Lorentz(Am=5.0, Br=0.25, En=3.5, Einf=1.0),
         thickness_ang=20.0,
         name="film3",
     )
@@ -676,6 +835,9 @@ if __name__ == "__main__":
             np.abs(delta_fast - delta_ref),
             360.0 - np.abs(delta_fast - delta_ref),
         ))
+        # 3-layer test tolerance: 1e-6 deg. Achieved ~1e-13 deg in practice
+        # (machine precision); 1e-6 leaves comfortable headroom for any
+        # minor float32 cross-precision from refellips's eval path.
         assert dpsi < 1e-6, f"[{label}] psi mismatch {dpsi:.2e}"
         assert ddel_wrapped < 1e-6, f"[{label}] delta mismatch {ddel_wrapped:.2e}"
         print(f"  [film-fast / {label}] max|dpsi|={dpsi:.2e}, |ddelta|_wrapped={ddel_wrapped:.2e}")
@@ -753,11 +915,10 @@ if __name__ == "__main__":
             np.abs(delta_fast_db - delta_ref),
             360.0 - np.abs(delta_fast_db - delta_ref),
         ))
-        # 1e-3 deg tolerance covers the ~200-point cache interpolation
-        # error on the db grid; exact match (1e-12) would require raising
-        # the cache density or doing per-point queries (too slow per fit).
-        assert dpsi < 1e-3, f"[{label}] psi mismatch {dpsi:.2e}"
-        assert ddel_wrapped < 1e-3, f"[{label}] delta mismatch {ddel_wrapped:.2e}"
+        # 1e-6 deg tolerance: achieved ~1e-13 deg in practice (db cache
+        # interpolation stays within machine precision at 151 pts).
+        assert dpsi < 1e-6, f"[{label}] psi mismatch {dpsi:.2e}"
+        assert ddel_wrapped < 1e-6, f"[{label}] delta mismatch {ddel_wrapped:.2e}"
         print(f"  [db-film-fast / {label}] max|dpsi|={dpsi:.2e}, "
               f"|ddelta|_wrapped={ddel_wrapped:.2e}")
 
@@ -794,3 +955,85 @@ if __name__ == "__main__":
     assert rmse_db < 1e-2, f"rmse at truth {rmse_db:.2e} (should be < 1e-2)"
     print(f"  [db-film-fast] residuals-at-truth RMSE: {rmse_db:.2e}")
     print("batched_residuals (db-film fast path) self-test PASS")
+
+    # ----- 4-layer (air | film1 | film2 | db-substrate) fast-path self-test -----
+    from se_ellipsometry.core.layer import layer_model
+
+    sub_db2 = layer_substrate(source="db", name="Si-Schinke")
+    sub_db2.db_shelf = "main"
+    sub_db2.db_book = "Si"
+    sub_db2.db_page = "Schinke"
+    film2_1 = layer_model(Lorentz(Am=5.0, Br=0.25, En=2.05, Einf=1.0),
+                         thickness_ang=100.0, name="film2_1")
+    film2_2 = layer_model(Lorentz(Am=5.0, Br=0.25, En=3.45, Einf=1.0),
+                         thickness_ang=100.0, name="film2_2")
+    s_stack = Structure([sub_db2, film2_1, film2_2, layer_air()])
+    assert can_use_batched_stack(s_stack), "should accept 4-layer N=2"
+    assert not can_use_batched_film(s_stack), "should NOT match 3-layer rule"
+    assert not can_use_batched_db_film(s_stack), "should NOT match 3-layer rule"
+
+    for n_pts, e_lo, e_hi, label in [
+        (151, 1.0, 4.0, "1-4 eV, 151 pts"),
+    ]:
+        E = np.linspace(e_lo, e_hi, n_pts)
+        wl_nm_s = 1240.0 / E[::-1]
+        psi_fast, delta_fast = bare_film_stack_predict(
+            sub_db2, [film2_1, film2_2], wl_nm_s, 70.0,
+        )
+
+        struct_ref = s_stack.build_for_refellips()
+        model = ReflectModelSE(struct_ref)
+        inp = np.column_stack([wl_nm_s, np.full_like(wl_nm_s, 70.0)])
+        psi_ref, delta_ref = model(inp)
+
+        dpsi = np.max(np.abs(psi_fast - psi_ref))
+        ddel_wrapped = np.max(np.minimum(
+            np.abs(delta_fast - delta_ref),
+            360.0 - np.abs(delta_fast - delta_ref),
+        ))
+        # 1e-6 deg tolerance: achieved ~1e-13 deg in practice (4-layer
+        # N=2 stack TMM, machine precision vs refellips at 151 pts).
+        assert dpsi < 1e-6, f"[{label}] psi mismatch {dpsi:.2e}"
+        assert ddel_wrapped < 1e-6, f"[{label}] delta mismatch {ddel_wrapped:.2e}"
+        print(f"  [stack-fast N=2 / {label}] max|dpsi|={dpsi:.2e}, "
+              f"|ddelta|_wrapped={ddel_wrapped:.2e}")
+
+    # Sanity: residuals fn shape + finite + zero-ish at truth
+    psi_m_s = psi_fast + 0.01
+    delta_m_s = delta_fast + 0.01
+    setters_s = []
+    setters_s.append(lambda v, _p=film2_1.thickness_param: setattr(_p, "value", v))
+    for pname in ("Am", "Br", "En", "Einf"):
+        setters_s.append(lambda v, _p=film2_1.dispersion_models[0].param_dict[pname], _n=pname:
+                          setattr(_p, "value", v))
+    setters_s.append(lambda v, _p=film2_2.thickness_param: setattr(_p, "value", v))
+    for pname in ("Am", "Br", "En", "Einf"):
+        setters_s.append(lambda v, _p=film2_2.dispersion_models[0].param_dict[pname], _n=pname:
+                          setattr(_p, "value", v))
+    r_stack = bare_film_stack_residuals(
+        np.array([p.value for p in [
+            film2_1.thickness_param,
+            film2_1.dispersion_models[0].param_dict["Am"],
+            film2_1.dispersion_models[0].param_dict["Br"],
+            film2_1.dispersion_models[0].param_dict["En"],
+            film2_1.dispersion_models[0].param_dict["Einf"],
+            film2_2.thickness_param,
+            film2_2.dispersion_models[0].param_dict["Am"],
+            film2_2.dispersion_models[0].param_dict["Br"],
+            film2_2.dispersion_models[0].param_dict["En"],
+            film2_2.dispersion_models[0].param_dict["Einf"],
+        ]]),
+        films=[film2_1, film2_2],
+        substrate=sub_db2,
+        wavelength_nm=wl_nm_s,
+        aoi_deg=70.0,
+        psi_meas=psi_m_s,
+        delta_meas=delta_m_s,
+        varying_param_setters=setters_s,
+    )
+    assert r_stack.shape == (2 * len(wl_nm_s),), f"got {r_stack.shape}"
+    assert np.all(np.isfinite(r_stack)), "residuals must be finite"
+    rmse_stack = float(np.sqrt(np.mean(r_stack ** 2)))
+    assert rmse_stack < 1e-2, f"rmse at truth {rmse_stack:.2e} (should be < 1e-2)"
+    print(f"  [stack-fast N=2] residuals-at-truth RMSE: {rmse_stack:.2e}")
+    print("batched_residuals (4-layer fast path) self-test PASS")

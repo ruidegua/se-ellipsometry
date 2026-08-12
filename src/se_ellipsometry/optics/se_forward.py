@@ -25,10 +25,12 @@ from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting.batched_residuals import (
     bare_film_db_predict,
     bare_film_predict,
+    bare_film_stack_predict,
     bare_substrate_predict,
     can_use_batched,
     can_use_batched_db_film,
     can_use_batched_film,
+    can_use_batched_stack,
 )
 
 __all__ = ["forward_psi_delta", "generate"]
@@ -57,6 +59,10 @@ def forward_psi_delta(
         sub = structure.layers[0]
         film = structure.layers[1]
         return bare_film_db_predict(sub, film, wavelength_nm, aoi_deg)
+    if can_use_batched_stack(structure):
+        sub = structure.layers[0]
+        films = structure.layers[1:-1]
+        return bare_film_stack_predict(sub, films, wavelength_nm, aoi_deg)
     # Fallback: build full refellips structure and use ReflectModelSE
     from refellips.reflect_modelSE import ReflectModelSE
 
