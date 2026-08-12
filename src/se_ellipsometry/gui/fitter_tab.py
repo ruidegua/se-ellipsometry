@@ -741,6 +741,12 @@ class FitterTab:
         For legacy names without osc_idx (osc_idx == -1 sentinel) we fall
         back to the first matching dm -- still correct for stacks that
         only ever have one oscillator of each kind.
+
+        Thickness params have ``kind=""`` (e.g. 'film_thick' -> ('film',
+        '', -1, 'thick')). They MUST be handled outside the
+        ``if kind and pname:`` guard below -- nesting them inside made
+        the thickness-sync dead code, so fitted thickness never reached
+        ``layer.thickness`` and the Entry kept showing the pre-fit value.
         """
         self._suppress_plot_update = True
         try:
@@ -749,17 +755,19 @@ class FitterTab:
                 if param is None:
                     continue
                 layer_name, kind, osc_idx, pname = _parse_param_name(p["name"])
-                if kind and pname:
-                    for _li, layer in enumerate(self.layers):
-                        if layer.name != layer_name:
-                            continue
-                        # thickness names like 'layer1_thick'
-                        if kind == "" and pname in ("thick", "thickness"):
-                            if layer.thickness_param is not None:
-                                layer.thickness_param.value = param.value
-                                layer.thickness = param.value
-                            continue
-                        # Find the right oscillator (by kind + osc_idx)
+                for _li, layer in enumerate(self.layers):
+                    if layer.name != layer_name:
+                        continue
+                    # Thickness: kind is empty. Must come first / outside
+                    # the dispersion guard so fitted thickness actually
+                    # lands in `layer.thickness` (which the Entry reads).
+                    if not kind and pname in ("thick", "thickness"):
+                        if layer.thickness_param is not None:
+                            layer.thickness_param.value = param.value
+                            layer.thickness = param.value
+                        break
+                    # Dispersion params: kind is non-empty (Lorentz, ...)
+                    if kind and pname:
                         for _dm_idx, dm in enumerate(layer.dispersion_models):
                             if dm.kind != kind:
                                 continue
@@ -768,6 +776,7 @@ class FitterTab:
                             if pname in dm.param_dict:
                                 dm.param_dict[pname].value = param.value
                                 break  # matched; move to next param
+                    break  # matched layer; move to next param
         finally:
             self._suppress_plot_update = False
         # Re-render widgets so entries show fitted values
