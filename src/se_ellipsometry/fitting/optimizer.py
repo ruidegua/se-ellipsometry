@@ -57,6 +57,35 @@ def _b_hi(p) -> float:
     return b.ub if hasattr(b, "ub") else b[1]
 
 
+# Kinds whose (d, A, B / d, Am, Br, En, ...) landscape has the classical
+# Cauchy-Si interference degeneracy, so multi-start needs the explicit
+# 8-multiplier thickness sweep to escape it. Absorbing / band-edge models
+# (Lorentz, Drude, TaucLorentz, Gauss) don't share this degeneracy and
+# get the extras skipped to avoid ~2.6x wasted starts.
+_CAUCHY_LIKE_KINDS = frozenset({"Cauchy", "Sellmeier"})
+
+
+def _needs_thickness_extras(structure: Structure) -> bool:
+    """True iff any model layer uses Cauchy / Sellmeier (or family).
+
+    The 8-multiplier thickness-sweep extras only pay off on stacks where
+    a near-constant-index model (Cauchy / Sellmeier) creates the
+    (d, A, B) interference degeneracy against the substrate. Lorentz /
+    Drude / TaucLorentz / Gauss absorb or band-edge their way out of the
+    degeneracy, so the extras become wasted compute there.
+
+    Only ``source == "model"`` layers contribute -- csv / db / mixed
+    sources don't have a `dispersion_models` list to inspect (mixed
+    layers wrap their own EMA stack).
+    """
+    return any(
+        dm.kind in _CAUCHY_LIKE_KINDS
+        for layer in structure.layers
+        if getattr(layer, "source", None) == "model"
+        for dm in (getattr(layer, "dispersion_models", None) or [])
+    )
+
+
 def collect_varying_params(
     structure: Structure,
 ) -> list[tuple[str, Any, callable]]:
@@ -283,11 +312,7 @@ def fit(
     # basin and need an explicit thickness sweep. For Lorentz / Drude /
     # TaucLorentz / Gauss models, the absorption / band-edge breaks the
     # degeneracy, so the extras are pure wasted compute.
-    needs_thickness_extras = any(
-        dm.kind in {"Cauchy", "Sellmeier"}
-        for layer in structure.layers if getattr(layer, "source", None) == "model"
-        for dm in (getattr(layer, "dispersion_models", None) or [])
-    )
+    needs_thickness_extras = _needs_thickness_extras(structure)
     extra_starts: list[np.ndarray] = []
     if needs_thickness_extras:
         for vi, (name, p, _) in enumerate(var_info):
