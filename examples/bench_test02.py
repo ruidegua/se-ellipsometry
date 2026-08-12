@@ -40,12 +40,17 @@ from se_ellipsometry.optics.se_forward import forward_psi_delta, generate
 # Lorentz cases, nudge En slightly per oscillator so they're distinguishable.
 # ---------------------------------------------------------------------------
 
+# (collapse: see below)
+# 0.02-eV grid (2.00, 2.02, ..., 3.98, 4.00). Drude wp below probe range
+# so the plasma doesn't push the metal into the band. Sellmeier
+# resonance wavelength En just below probe lambda_min so the
+# dispersion contribution is meaningful but not pole-dominated.
 KIND_PARAMS = {
-    "Cauchy":      {},                              # A=1.5, B=0.1, C=0 (safe defaults)
-    "Lorentz":     {},                              # Am=2, Br=0.5, En=3.0, Einf=1.0
-    "Drude":       {},                              # wp=9, gamma=0.1, einf=1.0
-    "Sellmeier":   {},                              # use refellips Sellmeier defaults
-    "TaucLorentz": {},                              # Am=50, Br=1, E0=2, Eg=1, Einf=1
+    "Cauchy":      {"A": 1.5, "B": 0.005, "C": 0.0},
+    "Lorentz":     {"Am": 3.0, "Br": 0.3, "En": 2.45, "Einf": 1.0},
+    "Drude":       {"wp": 0.5, "gamma": 0.1, "einf": 1.5},
+    "Sellmeier":   {"Am": 0.5, "En": 0.25, "P": 2, "Einf": 1.0},
+    "TaucLorentz": {"Am": 20.0, "Br": 1.0, "En": 3.45, "Eg": 1.5, "Einf": 1.0},
 }
 
 
@@ -120,18 +125,18 @@ for a, b in combinations(KIND_PARAMS.keys(), 2):
 # 3-oscillator: Drude + 2 Lorentz with different En
 THREE_OSC_SPECS = [
     ("Drude", KIND_PARAMS["Drude"]),
-    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 2.5}),
-    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 3.5}),
+    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 2.05}),
+    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 3.45}),
 ]
 THREE_OSC_TEST = [(THREE_OSC_SPECS, "Drude+2Lor", "3-osc Drude+2Lor")]
 
 # Multi-oscillator: Drude + 4 Lorentz with progressively different En
 MULTI_OSC_SPECS = [
     ("Drude", KIND_PARAMS["Drude"]),
-    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 2.0}),
-    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 2.7}),
-    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 3.5}),
-    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 4.0}),
+    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 1.85}),
+    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 2.65}),
+    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 3.45}),
+    ("Lorentz", {**KIND_PARAMS["Lorentz"], "En": 3.95}),
 ]
 MULTI_OSC_TEST = [(MULTI_OSC_SPECS, "Drude+4Lor", "multi-osc Drude+4Lor")]
 
