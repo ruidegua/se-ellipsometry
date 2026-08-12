@@ -661,6 +661,45 @@ def _build_db_settings(
     page_cb = ttk.Combobox(row3, textvariable=page_var, width=20)
     page_cb.pack(side="left", padx=2)
 
+    # Wavelength / energy range display: shows the data range of the
+    # currently selected refractiveindex.info page. Lives on the right
+    # side of the page row (uses the leftover horizontal space).
+    range_var = tk.StringVar(value="")
+    ttk.Label(row3, textvariable=range_var, foreground="gray").pack(
+        side="right", padx=4,
+    )
+
+    def _update_range_display(*_):
+        """Query the page's wavelength_range and render as 'λ: a–b µm | E: c–d eV'.
+
+        Errors (package missing, page missing, network not yet primed)
+        are swallowed and shown as a muted hint -- the user still sees
+        the picker working, just without range info.
+        """
+        shelf = shelf_var.get()
+        book = book_var.get()
+        page = layer.db_page
+        if not (shelf and book and page):
+            range_var.set("")
+            return
+        try:
+            from refractiveindex import RefractiveIndexMaterial
+            mat = RefractiveIndexMaterial(
+                shelf=shelf, book=book, page=page,
+            )
+            wl_min_um, wl_max_um = mat.wavelength_range
+        except Exception as ex:
+            range_var.set(f"\u03bb range: n/a ({type(ex).__name__})")
+            return
+        # 1 eV = 1.23984193 um (E*eV = 1.23984193 / lambda_um).
+        # Longest wavelength -> lowest energy.
+        e_min = 1.23984193 / wl_max_um
+        e_max = 1.23984193 / wl_min_um
+        range_var.set(
+            f"\u03bb: {wl_min_um:g}\u2013{wl_max_um:g} \u00b5m"
+            f"  |  E: {e_min:.2f}\u2013{e_max:.2f} eV"
+        )
+
     def update_books(*_):
         shelf = shelf_var.get()
         books = sorted(provider().get(shelf, {}).keys())
@@ -702,15 +741,16 @@ def _build_db_settings(
             page_var.set(match)
         layer.db_book = book
         layer.db_page = page_var.get().split(" ")[0] if page_var.get() else ""
+        _update_range_display()
 
     shelf_var.trace_add("write", update_books)
     book_var.trace_add("write", update_pages)
-    page_var.trace_add(
-        "write",
-        lambda *_: setattr(
-            layer, "db_page", page_var.get().split(" ")[0] if page_var.get() else "",
-        ),
-    )
+
+    def _on_page_change(*_):
+        layer.db_page = page_var.get().split(" ")[0] if page_var.get() else ""
+        _update_range_display()
+
+    page_var.trace_add("write", _on_page_change)
     update_books()
 
 
