@@ -31,8 +31,10 @@ from scipy.optimize import differential_evolution, least_squares
 
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting.batched_residuals import (
+    bare_film_residuals,
     bare_substrate_residuals,
     can_use_batched,
+    can_use_batched_film,
 )
 from se_ellipsometry.fitting.results import (
     FitResult,
@@ -105,13 +107,19 @@ def _build_residual_fn(
 ):
     """Build a residual function suitable for scipy.optimize.least_squares.
 
-    Uses the fast bare-substrate path if eligible; falls back to refellips.
+    Priority:
+        1. ``can_use_batched(stack)`` -> bare-substrate 2-medium vectorized
+        2. ``can_use_batched_film(stack)`` -> air|film|substrate 3-medium
+           vectorized
+        3. refellips fallback (Python for-loop over wavelengths)
+
+    Both fast paths are fully vectorized across wavelengths and are
+    ~50-300x faster than refellips per forward eval.
     """
-    substrate = None
-    fast = can_use_batched(structure)
-    if fast:
+    setters = [s for _, _, s in var_info]
+
+    if can_use_batched(structure):
         substrate = structure.layers[0]
-        setters = [s for _, _, s in var_info]
 
         def residuals_fast(x):
             return bare_substrate_residuals(
@@ -126,14 +134,26 @@ def _build_residual_fn(
 
         return residuals_fast
 
-    # Fallback: refellips
-    def residuals_slow(x):
-        for _, _, setter in var_info:
-            setter(x[var_info.index(next(n for n, _, _ in var_info))] if False else 0)
-        # The above closure-on-x is broken; fix below.
-        return None
+    if can_use_batched_film(structure):
+        substrate = structure.layers[0]
+        film = structure.layers[1]
 
-    def residuals_slow_actual(x):
+        def residuals_film(x):
+            return bare_film_residuals(
+                x,
+                film=film,
+                substrate=substrate,
+                wavelength_nm=wavelength_nm,
+                aoi_deg=aoi_deg,
+                psi_meas=psi_meas,
+                delta_meas=delta_meas,
+                varying_param_setters=setters,
+            )
+
+        return residuals_film
+
+    # Fallback: refellips Python for-loop (slow but works for any stack)
+    def residuals_slow(x):
         for (_, _, setter), v in zip(var_info, x, strict=False):
             setter(v)
         psi_pred, delta_pred = forward_psi_delta(structure, wavelength_nm, aoi_deg)
@@ -141,7 +161,7 @@ def _build_residual_fn(
         r_del = (delta_pred - delta_meas + 180.0) % 360.0 - 180.0
         return np.concatenate([r_psi, r_del])
 
-    return residuals_slow_actual
+    return residuals_slow
 
 
 def multi_start_least_squares(
@@ -257,13 +277,25 @@ def fit(
 
     # Cauchy-aware thickness starts (log-spaced multiples around current
     # value). v0.7/v0.8/v0.9.7 patch for Cauchy-Si interference degeneracy.
+    # Only relevant when at least one layer uses a model with the Cauchy /
+    # Sellmeier-style (n + k ≈ 0) near-constant dispersion family — those
+    # are the only models where (d, A, B) live in a degenerate interference
+    # basin and need an explicit thickness sweep. For Lorentz / Drude /
+    # TaucLorentz / Gauss models, the absorption / band-edge breaks the
+    # degeneracy, so the extras are pure wasted compute.
+    needs_thickness_extras = any(
+        dm.kind in {"Cauchy", "Sellmeier"}
+        for layer in structure.layers if getattr(layer, "source", None) == "model"
+        for dm in (getattr(layer, "dispersion_models", None) or [])
+    )
     extra_starts: list[np.ndarray] = []
-    for vi, (name, p, _) in enumerate(var_info):
-        if "thick" in name.lower() and p.value > 0:
-            for mult in (0.2, 0.5, 0.7, 1.0, 1.3, 1.7, 2.5, 5.0):
-                x_new = x0.copy()
-                x_new[vi] = mult * p.value
-                extra_starts.append(x_new)
+    if needs_thickness_extras:
+        for vi, (name, p, _) in enumerate(var_info):
+            if "thick" in name.lower() and p.value > 0:
+                for mult in (0.2, 0.5, 0.7, 1.0, 1.3, 1.7, 2.5, 5.0):
+                    x_new = x0.copy()
+                    x_new[vi] = mult * p.value
+                    extra_starts.append(x_new)
 
     best_result, _x0_starts, _costs, _elapsed = multi_start_least_squares(
         residual_fn, x0, (lb, ub), n_starts=n_starts, max_nfev=max_nfev,
