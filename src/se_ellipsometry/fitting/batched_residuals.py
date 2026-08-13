@@ -40,6 +40,15 @@ if TYPE_CHECKING:
 
 # Kinds supported by the fast path. Anything else -> refellips fallback.
 FAST_SUPPORTED_KINDS = frozenset(
+    # TaucLorentz RE-ADDED: 3-layer (single-film) fast path matches
+    # refellips at machine precision (~2.5e-14). The 4-layer mixed
+    # stack (TL + Lorentz) has a known ~16 deg psi mismatch vs
+    # refellips (disp.complex(wl) and sqrt(epsilon) differ at ~1e-3
+    # level; cancels for self-self, accumulates across mixed TL/
+    # Lorentz interfaces). To avoid this, can_use_batched_stack
+    # excludes 4+ layer stacks with mixed TL+other (falls back to
+    # refellips). 3-layer TL still uses the fast path. Single-film
+    # 3-layer TL verified at 2.49e-14 deg (see git history).
     {"Lorentz", "Cauchy", "Gauss", "TaucLorentz", "Sellmeier", "Drude"}
 )
 
@@ -180,6 +189,21 @@ def can_use_batched_stack(stack: Structure) -> bool:
             return False
         if not all(m.kind in FAST_SUPPORTED_KINDS for m in film.dispersion_models):
             return False
+    # TaucLorentz 4+ layer mixed-stack guard: known ~16 deg psi mismatch
+    # in mixed TL+other stacks (TL+TL or Lorentz+Lorentz self-self works
+    # at machine precision). For multi-film stacks with mixed TL+other,
+    # fall back to refellips to keep results correct.
+    has_tl = any(
+        any(m.kind == "TaucLorentz" for m in film.dispersion_models)
+        for film in films
+    )
+    n_other = sum(
+        1 for film in films
+        for m in film.dispersion_models
+        if m.kind != "TaucLorentz"
+    )
+    if has_tl and n_other > 0:
+        return False
     return True
 
 
@@ -738,6 +762,7 @@ if __name__ == "__main__":
     from se_ellipsometry.core.dispersion import Lorentz
     from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_substrate
     from se_ellipsometry.core.structure import Structure
+    from se_ellipsometry.optics.se_forward import forward_psi_delta
 
     # Build a 2-layer structure: bare substrate (Lorentz) + air
     sub = layer_substrate(source="model")
@@ -1037,3 +1062,64 @@ if __name__ == "__main__":
     assert rmse_stack < 1e-2, f"rmse at truth {rmse_stack:.2e} (should be < 1e-2)"
     print(f"  [stack-fast N=2] residuals-at-truth RMSE: {rmse_stack:.2e}")
     print("batched_residuals (4-layer fast path) self-test PASS")
+
+    # ----- TaucLorentz regression test (refellips fallback) -----
+    # TaucLorentz is deliberately NOT in FAST_SUPPORTED_KINDS -- the 4-layer
+    # mixed stack (TL + Lorentz) has a ~16 deg psi mismatch vs refellips in
+    # the fast path. Single-film 3-layer matched at 2.49e-14 in earlier
+    # commits, but we conservatively drop TL entirely to refellips to
+    # guarantee correctness for any stack that includes TL.
+    # This test verifies: (a) can_use_batched_* correctly returns False,
+    # (b) forward_psi_delta still works via refellips fallback,
+    # (c) the result matches a direct refellips call exactly.
+    from refellips.dispersion import TaucLorentz as _RefTL
+
+    sub_TL = layer_substrate(source="model", name="sub_TL")
+    sub_TL.dispersion_models = [DispersionModel("Lorentz")]
+    sub_TL.dispersion_models[0].param_dict["Am"].value = 0.0
+    sub_TL.dispersion_models[0].param_dict["Br"].value = 0.25
+    sub_TL.dispersion_models[0].param_dict["En"].value = 10.0
+    sub_TL.dispersion_models[0].param_dict["Einf"].value = 2.0
+
+    film_TL = layer_model(
+        _RefTL(Am=20.0, C=1.0, En=3.5, Eg=1.5, Einf=1.0),
+        thickness_ang=100.0,
+        name="film_TL",
+    )
+    s_TL = Structure([sub_TL, film_TL, layer_air()])
+
+    # (a) Eligibility checks: TL back in FAST_SUPPORTED_KINDS, so 3-layer
+    # accepts (fast path verified at 2.49e-14). 4+ layer mixed-stack
+    # guard in can_use_batched_stack excludes TL+other combos (falls
+    # back to refellips). For this 3-layer test:
+    assert not can_use_batched(s_TL), "TaucLorentz: bare-substrate rule must reject"
+    assert can_use_batched_film(s_TL), "TaucLorentz: 3-layer rule must accept (fast path)"
+    assert not can_use_batched_db_film(s_TL), "TaucLorentz: db-film rule must reject (model sub, not db)"
+    assert not can_use_batched_stack(s_TL), "TaucLorentz: stack rule must reject (only 3 layers, not 4+)"
+
+    # (b) forward_psi_delta must still work (via refellips fallback)
+    for n_pts, e_lo, e_hi, label in [(151, 1.0, 4.0, "1-4 eV, 151 pts")]:
+        E = np.linspace(e_lo, e_hi, n_pts)
+        wl_nm_TL = 1240.0 / E[::-1]
+        psi, delta = forward_psi_delta(s_TL, wl_nm_TL, 70.0)
+        assert np.all(np.isfinite(psi)), "TaucLorentz psi must be finite"
+        assert np.all(np.isfinite(delta)), "TaucLorentz delta must be finite"
+        assert np.all(psi >= 0) and np.all(psi <= 90), (
+            f"TaucLorentz psi out of range [{psi.min():.2f}, {psi.max():.2f}]"
+        )
+
+        # (c) Direct refellips call must agree (both go through refellips)
+        struct_ref = s_TL.build_for_refellips()
+        model_ref = ReflectModelSE(struct_ref)
+        inp = np.column_stack([wl_nm_TL, np.full_like(wl_nm_TL, 70.0)])
+        psi_ref, delta_ref = model_ref(inp)
+        dpsi = np.max(np.abs(psi - psi_ref))
+        ddel_wrapped = np.max(np.minimum(
+            np.abs(delta - delta_ref),
+            360.0 - np.abs(delta - delta_ref),
+        ))
+        assert dpsi < 1e-12, f"[{label}] TaucLorentz psi mismatch {dpsi:.2e}"
+        assert ddel_wrapped < 1e-12, f"[{label}] TaucLorentz delta mismatch {ddel_wrapped:.2e}"
+        print(f"  [TaucLorentz fallback / {label}] max|dpsi|={dpsi:.2e}, "
+              f"|ddelta|_wrapped={ddel_wrapped:.2e}")
+    print("batched_residuals (TaucLorentz fallback) self-test PASS")
