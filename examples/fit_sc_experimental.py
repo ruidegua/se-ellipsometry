@@ -177,8 +177,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--iteration", type=int, default=1,
                         help="Iteration number (1=initial, 2=loosen Einf+add L6, ...)")
-    parser.add_argument("--iter_sub", type=str, default='', choices=['', 'a', 'b', 'c', 'd', 'e'],
-                        help="Sub-variant for iter 9 (a=add L6, b=shift TL En, c=both, d=L4b->TL, e=global research w/ wide En)")
+    parser.add_argument("--iter_sub", type=str, default='', choices=['', 'a', 'b', 'c', 'd', 'e', 'h'],
+                        help="Sub-variant (a=add L6, b=shift TL En, c=both, d=L4b->TL, e=global research, h=hybrid widen L3/L4a)")
     parser.add_argument("--max_nfev", type=int, default=300,
                         help="Max function evaluations per start (default 300)")
     parser.add_argument("--apply_to_substrate", action="store_true",
@@ -1326,6 +1326,135 @@ def main():
         print(f"    L4b: En [1.0, 3.5] (was [1.5, 2.5])")
         print(f"    L5: En [4.0, 6.5] (was [4.9, 5.76])")
         print(f"  [iter 9e] Strategy: global research - let optimizer explore bigger parameter space")
+
+    # ===== Iteration 10: hybrid - widen L3 (TL) En and L4a En bounds, start from iter 8 =====
+    if args.iteration >= 10 and args.iter_sub == 'h':
+        # Use iter 8 as base
+        models_spec = load_oscillator_csv(CSV_FILE)
+        models_spec[3]["params"]["Einf"]["lb"] = 0.0
+        l4 = models_spec.pop(3)
+        l4a = {
+            "kind": "Lorentz",
+            "params": {
+                "Am":   {"value": 0.12, "vary": True,  "lb": 0.001, "ub": 1.0},
+                "Br":   {"value": 0.42, "vary": True,  "lb": 0.1,   "ub": 1.0},
+                "En":   {"value": 1.64, "vary": True,  "lb": 1.2,   "ub": 2.0},
+                "Einf": {"value": 0.0,  "vary": False, "lb": 0.0,   "ub": 20.0},
+            },
+        }
+        l4b = {
+            "kind": "Lorentz",
+            "params": {
+                "Am":   {"value": 1.80, "vary": True,  "lb": 0.54,  "ub": 3.6},
+                "Br":   {"value": 0.91, "vary": True,  "lb": 0.5,   "ub": 1.5},
+                "En":   {"value": 2.03, "vary": True,  "lb": 1.5,   "ub": 2.5},
+                "Einf": {"value": 0.41, "vary": True,  "lb": 0.0,   "ub": 20.0},
+            },
+        }
+        models_spec.insert(3, l4a)
+        models_spec.insert(4, l4b)
+
+        # Replace L3 (Lorentz) with TaucLorentz at idx 2 (iter 8 values)
+        models_spec.pop(2)
+        taulorentz_h = {
+            "kind": "TaucLorentz",
+            "params": {
+                "Am":   {"value": 4.34, "vary": True,  "lb": max(4.34 * 0.3, 0.001), "ub": 4.34 * 2.0},
+                "C":    {"value": 0.93, "vary": True,  "lb": 0.5,   "ub": 1.5},
+                "En":   {"value": 3.65, "vary": True,  "lb": 2.8,   "ub": 4.5},   # widened from [3.36, 3.94]
+                "Eg":   {"value": 2.61, "vary": True,  "lb": 1.5,   "ub": 3.5},
+                "Einf": {"value": 0.0,  "vary": False, "lb": 0.0,   "ub": 20.0},
+            },
+        }
+        models_spec.insert(2, taulorentz_h)
+
+        iter8_fit = {
+            "Drude":        {"wp": 2.697, "gamma": 0.437, "einf": 0.0},
+            "Lorentz_2":    {"Am": 2.64,  "Br": 0.74,   "En": 1.30,   "Einf": 0.0},
+            "Lorentz_4a":   {"Am": 0.12,  "Br": 0.42,   "En": 1.64,   "Einf": 0.0},  # iter 5 value
+            "Lorentz_4b":   {"Am": 1.80,  "Br": 0.91,   "En": 2.03,   "Einf": 0.41},  # iter 5 value
+            "Lorentz_5":    {"Am": 1.22,  "Br": 0.28,   "En": 5.33,   "Einf": 0.0},  # iter 8 value
+        }
+
+        d = models_spec[0]["params"]
+        for pname, p in d.items():
+            v = iter8_fit["Drude"][pname]
+            p["value"] = v
+            if p["vary"]:
+                p["lb"], p["ub"] = v * 0.7, v * 1.3
+
+        d_l2 = models_spec[1]["params"]
+        for pname, p in d_l2.items():
+            v = iter8_fit["Lorentz_2"][pname]
+            p["value"] = v
+            if pname == "En":
+                p["vary"] = True
+                p["lb"], p["ub"] = 0.7, 2.0
+            elif p["vary"]:
+                p["lb"], p["ub"] = max(v * 0.5, 0.005), v * 1.5
+            elif pname == "Einf":
+                p["vary"] = False
+                p["lb"], p["ub"] = 0.0, 20.0
+
+        # L3 (TL) at idx 2 - keep iter 8 values, but En bounds widened to [2.8, 4.5]
+        d_l3 = models_spec[2]["params"]
+        for pname, p in d_l3.items():
+            v = taulorentz_h["params"][pname]["value"]
+            p["value"] = v
+            if p["vary"]:
+                if pname == "En":
+                    p["lb"], p["ub"] = 2.8, 4.5   # WIDENED (was [3.36, 3.94])
+                elif pname == "Eg":
+                    p["lb"], p["ub"] = 1.5, 3.5
+                elif pname == "C":
+                    p["lb"], p["ub"] = 0.5, 1.5
+                elif pname == "Am":
+                    p["lb"], p["ub"] = max(v * 0.3, 0.001), v * 2.0
+
+        # L4a (idx 3) - use iter 5 values but widen En bounds
+        d = models_spec[3]["params"]
+        for pname, p in d.items():
+            v = iter8_fit["Lorentz_4a"][pname]
+            p["value"] = v
+            if p["vary"]:
+                if pname == "En":
+                    p["lb"], p["ub"] = 1.0, 2.3   # WIDENED (was [1.2, 2.0])
+                elif pname == "Br":
+                    p["lb"], p["ub"] = 0.1, 1.5
+                elif pname == "Am":
+                    p["lb"], p["ub"] = 0.001, 1.5  # widened from 1.0
+                elif pname == "Einf":
+                    p["vary"] = False
+                    p["lb"], p["ub"] = 0.0, 20.0
+
+        # L4b (idx 4)
+        d = models_spec[4]["params"]
+        for pname, p in d.items():
+            v = iter8_fit["Lorentz_4b"][pname]
+            p["value"] = v
+            if p["vary"]:
+                if pname == "En":
+                    p["lb"], p["ub"] = 1.5, 2.5
+                elif pname == "Br":
+                    p["lb"], p["ub"] = 0.5, 1.5
+                elif pname == "Am":
+                    p["lb"], p["ub"] = max(v * 0.3, 0.001), v * 2.0
+                elif pname == "Einf":
+                    p["lb"], p["ub"] = 0.0, 20.0
+
+        # L5 (idx 5)
+        d = models_spec[5]["params"]
+        for pname, p in d.items():
+            v = iter8_fit["Lorentz_5"][pname]
+            p["value"] = v
+            if p["vary"]:
+                if pname == "En":
+                    p["lb"], p["ub"] = v * 0.92, v * 1.08
+                elif pname == "Br":
+                    p["lb"], p["ub"] = max(v * 0.5, 0.005), v * 1.5
+                elif pname == "Am":
+                    p["lb"], p["ub"] = max(v * 0.3, 0.001), v * 2.0
+        print(f"  [iter 10h] Hybrid: iter 8 base + widen L3 (TL) En [2.8, 4.5] (was 3.36-3.94) + widen L4a En [1.0, 2.3] (was 1.2-2.0)")
 
     # Build substrate + structure
     sub = build_substrate(models_spec)

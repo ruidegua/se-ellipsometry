@@ -85,11 +85,39 @@ ITER8 = [
     (6, "Lorentz",     "Einf",  0.0,    False, 0.0,   20.0),
 ]
 
+# Iter 10h best fit (hybrid: iter 8 + widened L3/L4a En bounds, L4a/L4b swapped)
+ITER10 = [
+    (1, "Drude",       "wp",    2.7149, False, 0.1,   100.0),
+    (1, "Drude",       "gamma", 0.4447, False, 0.001, 10.0),
+    (1, "Drude",       "einf",  0.0,    False, 0.0,   20.0),
+    (2, "Lorentz",     "Am",    1.7778, True,  0.001, 200.0),  # L2
+    (2, "Lorentz",     "Br",    0.6972, True,  0.005, 10.0),
+    (2, "Lorentz",     "En",    1.2790, True,  0.7,   2.0),
+    (2, "Lorentz",     "Einf",  0.0,    False, 0.0,   20.0),
+    (3, "TaucLorentz", "Am",    2.8422, True,  0.001, 200.0),  # L3 = TL
+    (3, "TaucLorentz", "C",     0.9877, True,  0.5,   1.5),
+    (3, "TaucLorentz", "En",    3.6798, True,  2.8,   4.5),
+    (3, "TaucLorentz", "Eg",    2.2347, True,  1.5,   3.5),
+    (3, "TaucLorentz", "Einf",  0.0,    False, 0.0,   20.0),
+    (4, "Lorentz",     "Am",    0.2810, True,  0.001, 1.5),    # L4a (swapped: En=2.20)
+    (4, "Lorentz",     "Br",    0.7827, True,  0.1,   1.5),
+    (4, "Lorentz",     "En",    2.2038, True,  1.0,   2.3),
+    (4, "Lorentz",     "Einf",  0.0,    False, 0.0,   20.0),
+    (5, "Lorentz",     "Am",    2.5104, True,  0.001, 200.0),  # L4b (swapped: En=1.74)
+    (5, "Lorentz",     "Br",    0.8852, True,  0.5,   1.5),
+    (5, "Lorentz",     "En",    1.7390, True,  1.5,   2.5),
+    (5, "Lorentz",     "Einf",  0.4140, True,  0.0,   20.0),
+    (6, "Lorentz",     "Am",    1.5337, True,  0.001, 200.0),  # L5
+    (6, "Lorentz",     "Br",    0.3384, True,  0.005, 10.0),
+    (6, "Lorentz",     "En",    5.3595, True,  0.05,  15.0),
+    (6, "Lorentz",     "Einf",  0.0,    False, 0.0,   20.0),
+]
+
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--iter", type=int, default=2, choices=[2, 5, 8],
-                        help="Iteration to save (2 = iter 2/4, 5 = iter 5, 8 = iter 8)")
+    parser.add_argument("--iter", type=int, default=2, choices=[2, 5, 8, 10],
+                        help="Iteration to save (2 = iter 2/4, 5 = iter 5, 8 = iter 8, 10 = iter 10h hybrid)")
     args = parser.parse_args()
 
     if args.iter == 2:
@@ -98,9 +126,12 @@ def main():
     elif args.iter == 5:
         rows = ITER5
         out = Path(__file__).parent / "data" / "oscillators_sc_iter5_0808.csv"
-    else:
+    elif args.iter == 8:
         rows = ITER8
         out = Path(__file__).parent / "data" / "oscillators_sc_iter8_0808.csv"
+    else:
+        rows = ITER10
+        out = Path(__file__).parent / "data" / "oscillators_sc_iter10h_0808.csv"
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="") as f:
@@ -125,7 +156,7 @@ def main():
         print("  L4a:     Am=0.12   Br=0.42     En=1.64         Einf=0")
         print("  L4b:     Am=1.80   Br=0.91     En=2.03         Einf=0.41 (vary)")
         print("  L5:      Am=2.37   Br=0.52     En=5.43         Einf=0")
-    else:
+    elif args.iter == 8:
         print("Snapshot of best fit (iter 8, 1 Drude + 5 osc, L3=TaucLorentz):")
         print("  Drude:       wp=2.697   gamma=0.437   einf=0")
         print("  L2:          Am=2.64    Br=0.74      En=1.30 (vary)  Einf=0")
@@ -133,6 +164,14 @@ def main():
         print("  L4a:         Am=0.24    Br=0.56      En=1.68         Einf=0")
         print("  L4b:         Am=1.85    Br=1.06      En=2.07         Einf=0.41 (vary)")
         print("  L5:          Am=1.22    Br=0.28      En=5.33         Einf=0")
+    else:
+        print("Snapshot of best fit (iter 10h hybrid, L3=TL, L4a/L4b swapped):")
+        print("  Drude:       wp=2.715   gamma=0.445   einf=0")
+        print("  L2:          Am=1.78    Br=0.70      En=1.28 (vary)  Einf=0")
+        print("  TaucLorentz: Am=2.84    C=0.99       En=3.68         Eg=2.23    Einf=0")
+        print("  L4a:         Am=0.28    Br=0.78      En=2.20         Einf=0")
+        print("  L4b:         Am=2.51    Br=0.89      En=1.74         Einf=0.41 (vary)")
+        print("  L5:          Am=1.53    Br=0.34      En=5.36         Einf=0")
 
 
 if __name__ == "__main__":
