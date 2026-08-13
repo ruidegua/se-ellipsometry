@@ -91,6 +91,79 @@ def read_se_csv(path: str | Path) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def read_osi_csv(path: str | Path):
+    """Read an oscillator-parameter CSV into a list of DispersionModel.
+
+    Format (same as the snapshots saved by examples/save_sc_oscillators.py):
+
+        model_idx,kind,pname,value,vary,lb,ub
+        1,Drude,wp,2.7149,False,0.1,100.0
+        1,Drude,gamma,0.4447,False,0.001,10.0
+        1,Drude,einf,0.0,False,0.0,20.0
+        2,Lorentz,Am,1.7778,True,0.001,200.0
+        ...
+
+    Rows are grouped by ``model_idx``; each group becomes one
+    :class:`~se_ellipsometry.core.layer.DispersionModel` whose kind is the
+    group's ``kind`` column. Value / vary / bounds are applied to each
+    parameter.
+
+    Returns
+    -------
+    list[DispersionModel]
+        One model per ``model_idx`` group, in ascending index order.
+    """
+    import csv
+
+    from se_ellipsometry.core.layer import DispersionModel
+
+    path = Path(path)
+    rows: list[dict] = []
+    with path.open("r", encoding="utf-8", errors="ignore") as f:
+        reader = csv.DictReader(f)
+        for r in reader:
+            rows.append({
+                "model_idx": int(r["model_idx"]),
+                "kind": r["kind"].strip(),
+                "pname": r["pname"].strip(),
+                "value": float(r["value"]),
+                "vary": r["vary"].strip().lower() == "true",
+                "lb": float(r["lb"]),
+                "ub": float(r["ub"]),
+            })
+    if not rows:
+        raise ValueError(f"No oscillator rows in {path}")
+
+    groups: dict[int, dict] = {}
+    for r in rows:
+        g = groups.setdefault(r["model_idx"], {"kind": r["kind"], "params": {}})
+        if g["kind"] != r["kind"]:
+            raise ValueError(
+                f"model_idx {r['model_idx']} has inconsistent kinds "
+                f"({g['kind']} vs {r['kind']})"
+            )
+        g["params"][r["pname"]] = {
+            "value": r["value"], "vary": r["vary"],
+            "lb": r["lb"], "ub": r["ub"],
+        }
+
+    out = []
+    for idx in sorted(groups):
+        g = groups[idx]
+        dm = DispersionModel(g["kind"])
+        for pname, p in g["params"].items():
+            if pname not in dm.param_dict:
+                raise ValueError(
+                    f"{g['kind']} has no parameter '{pname}' (model_idx {idx})"
+                )
+            prm = dm.param_dict[pname]
+            prm.value = p["value"]
+            prm.vary = p["vary"]
+            prm.bounds = (p["lb"], p["ub"])
+        out.append(dm)
+    return out
+
+
 def write_se_csv(
     path: str | Path,
     wavelength_nm: np.ndarray,

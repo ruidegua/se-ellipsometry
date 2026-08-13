@@ -199,9 +199,9 @@ class ParamRow(ttk.Frame):
 
 
 class SourcePicker(ttk.LabelFrame):
-    """Combobox to pick a Layer's RI source: csv | model | db | mixed."""
+    """Combobox to pick a Layer's RI source: csv | csv_osi | model | db | mixed."""
 
-    SOURCES = ("model", "csv", "db", "mixed")
+    SOURCES = ("model", "csv", "csv_osi", "db", "mixed")
 
     def __init__(self, parent: tk.Misc, on_change: Callable[[str], None]):
         super().__init__(parent, text="RI source")
@@ -585,6 +585,8 @@ def build_source_settings(
     """
     if layer.source == "csv":
         _build_csv_settings(parent, layer, layer_idx)
+    elif layer.source == "csv_osi":
+        _build_csv_osi_settings(parent, layer, layer_idx)
     elif layer.source == "db":
         _build_db_settings(parent, layer, layer_idx, db_tree_provider)
     elif layer.source == "mixed":
@@ -613,6 +615,38 @@ def _build_csv_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> None
 
     def on_text(*_):
         layer.csv_path = path_var.get()
+
+    path_var.trace_add("write", on_text)
+    ttk.Button(row, text="Browse...", command=on_pick).pack(side="left", padx=2)
+
+
+def _build_csv_osi_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> None:
+    """Oscillator-parameter CSV source: path Entry + Browse button.
+
+    The selected file holds oscillator params in the format
+    ``model_idx,kind,pname,value,vary,lb,ub`` (see io.csv_io.read_osi_csv).
+    Selecting / editing the path stores it on ``layer.csv_osi_path``.
+    """
+    row = ttk.Frame(parent)
+    row.pack(side="top", fill="x", padx=2, pady=2)
+    ttk.Label(row, text="osi path:").pack(side="left", padx=2)
+    path_var = tk.StringVar(value=layer.csv_osi_path)
+    ttk.Entry(row, textvariable=path_var, width=40).pack(
+        side="left", padx=2, fill="x", expand=True,
+    )
+
+    def on_pick():
+        p = filedialog.askopenfilename(
+            parent=parent.winfo_toplevel(),
+            title="Select oscillator-parameters CSV (model_idx,kind,pname,value,vary,lb,ub)",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+        if p:
+            layer.csv_osi_path = p
+            path_var.set(p)
+
+    def on_text(*_):
+        layer.csv_osi_path = path_var.get()
 
     path_var.trace_add("write", on_text)
     ttk.Button(row, text="Browse...", command=on_pick).pack(side="left", padx=2)

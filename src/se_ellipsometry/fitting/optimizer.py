@@ -111,7 +111,12 @@ def collect_varying_params(
                     (lambda v, _tp=tp: _tp.__setattr__("value", v)),
                 )
             )
-        if layer.source == "model":
+        if layer.source in ("model", "csv_osi"):
+            if layer.source == "csv_osi":
+                # Ensure the oscillator-parameter CSV has been loaded into
+                # dispersion_models so the fitter sees the same Parameter
+                # objects that build_ri() uses.
+                layer._ensure_osi_models()
             for dm_idx, dm in enumerate(layer.dispersion_models):
                 for pname, p in dm.param_dict.items():
                     if not p.vary:

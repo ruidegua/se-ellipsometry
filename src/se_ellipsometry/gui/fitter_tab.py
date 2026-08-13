@@ -436,6 +436,12 @@ class FitterTab:
                 for dm_idx, dm in enumerate(layer.dispersion_models):
                     card = self._build_dispersion_card(card_frame, dm, idx, dm_idx)
                     cards.append(card)
+            elif layer.source == "csv_osi" and layer.dispersion_models:
+                # csv_osi: oscillators imported from CSV are cached in
+                # dispersion_models -- render them as editable cards too.
+                for dm_idx, dm in enumerate(layer.dispersion_models):
+                    card = self._build_dispersion_card(card_frame, dm, idx, dm_idx)
+                    cards.append(card)
 
             # Source-specific settings (csv path, db picker, mixed vf_B)
             source_frame = ttk.Frame(frame)
@@ -445,7 +451,7 @@ class FitterTab:
                 db_tree_provider=lambda: self._get_db_tree(),
             )
 
-            if layer.source == "model":
+            if layer.source in ("model", "csv_osi"):
                 ttk.Button(
                     card_frame, text="+ Dispersion",
                     command=lambda _idx=idx: self._on_add_dispersion(_idx),
@@ -576,6 +582,15 @@ class FitterTab:
                 if not layer.dispersion_models:
                     layer.dispersion_models = [DispersionModel("Cauchy")]
                     self.log(f"• {layer.name}: source→model, added default Cauchy")
+            elif new_source == "csv_osi":
+                # csv_osi: oscillators come from an oscillator-parameter CSV
+                # (loaded into dispersion_models on first build/fit).
+                if layer.dispersion_models:
+                    self.log(
+                        f"• {layer.name}: source {old_source}→{new_source}, "
+                        f"cleared {len(layer.dispersion_models)} model(s)"
+                    )
+                layer.dispersion_models = []
             else:
                 # csv / db: no DispersionModel needed; clear to avoid varying leak
                 if layer.dispersion_models:

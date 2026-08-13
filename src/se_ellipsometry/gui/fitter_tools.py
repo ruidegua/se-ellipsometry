@@ -1104,8 +1104,11 @@ def show_fit_epsilon_dialog(tab) -> None:
                 pname = pr["name"].split("_", 1)[1]
                 bounds = pr["bounds"]
                 new_param_dict[pname] = P(pr["value"], name=pname, bounds=bounds)
-                # (v0.9.8) default vary=True so layered fit can refine
-                new_param_dict[pname].vary = True
+                # Carry the vary property from the fit: a parameter that
+                # was held fixed during the fit (err is None) stays fixed;
+                # a varied one (err computed) stays vary=True so the
+                # layered fit can refine it further.
+                new_param_dict[pname].vary = pr.get("err") is not None
             dm = DispersionModel(kind)
             dm.param_dict = new_param_dict
             new_dm_list.append(dm)
@@ -1124,10 +1127,21 @@ def show_fit_epsilon_dialog(tab) -> None:
             parent=win,
         )
 
+    def clear_all_oscillators():
+        """Remove every oscillator row in the fit dialog (one-click reset)."""
+        for o in list(osc_rows):
+            o["widgets"]["card"].destroy()
+            osc_rows.remove(o)
+        _redraw_preview_local()
+        tab.log("  cleared all oscillators")
+
     btns = ttk.Frame(right_pane)
     btns.pack(fill="x", padx=4, pady=(0, 6))
     ttk.Button(btns, text="Fit", command=do_fit).pack(side="left", padx=4)
     ttk.Button(btns, text="Apply to substrate (initial guess)", command=apply_to_substrate).pack(
+        side="left", padx=4,
+    )
+    ttk.Button(btns, text="Clear all", command=clear_all_oscillators).pack(
         side="left", padx=4,
     )
     ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=4)

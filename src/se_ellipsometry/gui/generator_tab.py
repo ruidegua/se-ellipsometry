@@ -536,6 +536,12 @@ class GeneratorTab:
                 layer.dispersion_models = []
                 if not layer.csv_path:
                     layer.csv_path = ""
+            elif new_source == "csv_osi":
+                # csv_osi loads oscillators from an oscillator-parameter CSV
+                # into dispersion_models (via read_osi_csv on first build).
+                layer.dispersion_models = []
+                if not layer.csv_osi_path:
+                    layer.csv_osi_path = ""
             elif new_source == "db":
                 layer.dispersion_models = []
                 if not layer.db_shelf:

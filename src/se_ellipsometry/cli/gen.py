@@ -69,6 +69,12 @@ def _build_structure_from_yaml(spec: dict[str, Any]) -> Structure:
         elif source == "csv":
             layer = Layer(name=name, source="csv")
             layer.csv_path = raw["path"]
+        elif source == "csv_osi":
+            from se_ellipsometry.core.layer import layer_csv_osi
+
+            layer = layer_csv_osi(raw["path"], name=name)
+            if is_sub:
+                layer.is_substrate = True
         elif source == "model":
             layer = layer_substrate(source="model") if is_sub else Layer(name=name, source="model")
             kind = raw.get("kind", "Cauchy")

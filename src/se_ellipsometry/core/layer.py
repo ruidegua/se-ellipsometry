@@ -169,6 +169,8 @@ class Layer:
     Source modes
     -----------
     - 'csv'   : file path -> refellips RI
+    - 'csv_osi' : file path -> list of DispersionModel (oscillator
+                  parameters CSV, see io.csv_io.read_osi_csv)
     - 'model' : list of DispersionModel (sum as CombinedDispersion)
     - 'db'    : refractiveindex.info material via DBRIAdapter
     - 'mixed' : EMA mixed layer (handled by core.ema.make_mixed_layer;
@@ -216,6 +218,9 @@ class Layer:
         # 'csv' mode
         self.csv_path: str = ""
 
+        # 'csv_osi' mode (oscillator-parameter CSV -> DispersionModel list)
+        self.csv_osi_path: str = ""
+
         # 'model' mode
         self.dispersion_models: list[DispersionModel] = []
 
@@ -248,6 +253,25 @@ class Layer:
             if not self.csv_path:
                 raise ValueError(f"[{self.name}] no CSV file selected")
             return RI(self.csv_path)
+        if self.source == "csv_osi":
+            # Oscillator-parameter CSV -> DispersionModel list -> ScattererSE.
+            # Cache the loaded models into self.dispersion_models so the
+            # fitter's collect_varying_params / setter closures mutate the
+            # SAME Parameter objects that build_ri() uses (otherwise the
+            # optimizer would write to throwaway copies and the fit would
+            # appear to do nothing).
+            if not self.csv_osi_path:
+                raise ValueError(f"[{self.name}] no oscillator CSV file selected")
+            if not self.dispersion_models:
+                from se_ellipsometry.io.csv_io import read_osi_csv
+
+                self.dispersion_models = read_osi_csv(self.csv_osi_path)
+            if not self.dispersion_models:
+                return RI([1.5, 0.0])
+            built = [m.build() for m in self.dispersion_models]
+            if len(built) == 1:
+                return built[0]
+            return CombinedDispersion(built, name=self.name)
         if self.source == "model":
             if not self.dispersion_models:
                 return RI([1.5, 0.0])
@@ -284,12 +308,20 @@ class Layer:
     # Fitting-parameter collection
     # -------------------------------------------------------------------------
 
+    def _ensure_osi_models(self):
+        """Populate self.dispersion_models from the oscillator CSV (csv_osi)."""
+        if self.source == "csv_osi" and not self.dispersion_models and self.csv_osi_path:
+            from se_ellipsometry.io.csv_io import read_osi_csv
+
+            self.dispersion_models = read_osi_csv(self.csv_osi_path)
+
     def varying_parameters(self) -> list[Parameter]:
         """All vary=True refnx.Parameter on this layer (thickness + dispersions)."""
         out: list[Parameter] = []
         if self.thickness_param is not None and self.thickness_param.vary:
             out.append(self.thickness_param)
-        if self.source == "model":
+        if self.source == "model" or self.source == "csv_osi":
+            self._ensure_osi_models()
             for m in self.dispersion_models:
                 out.extend(m.varying_parameters())
         return out
@@ -299,7 +331,8 @@ class Layer:
         out: list[Parameter] = []
         if self.thickness_param is not None:
             out.append(self.thickness_param)
-        if self.source == "model":
+        if self.source == "model" or self.source == "csv_osi":
+            self._ensure_osi_models()
             for m in self.dispersion_models:
                 out.extend(m.all_parameters())
         return out
@@ -324,6 +357,13 @@ def layer_csv(path: str | Path, name: str = "CSV") -> Layer:
     """Layer from a CSV file (wav_um, n [, k])."""
     layer = Layer(name=name, source="csv")
     layer.csv_path = str(path)
+    return layer
+
+
+def layer_csv_osi(path: str | Path, name: str = "CSV-OSI") -> Layer:
+    """Layer from an oscillator-parameter CSV (model_idx,kind,pname,...)."""
+    layer = Layer(name=name, source="csv_osi")
+    layer.csv_osi_path = str(path)
     return layer
 
 
