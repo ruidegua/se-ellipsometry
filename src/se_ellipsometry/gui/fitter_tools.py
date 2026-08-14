@@ -576,7 +576,16 @@ def show_fit_epsilon_dialog(tab) -> None:
             )
             ax_e2.set(xlabel="", ylabel="ε2")
             ax_e2.legend(fontsize=7, loc="best")
-            ax_e2.grid(alpha=0.3)
+            ax_e2.grid(alpha=0.3, which='both')
+            # Apply ε2 Y-axis scale (linear/log) from toggle.
+            # nonpositive='clip' lets matplotlib handle eps2<=0 without crashing.
+            try:
+                ax_e2.set_yscale(
+                    eps2_yscale_var.get(),
+                    nonpositive='clip' if eps2_yscale_var.get() == 'log' else 'mask',
+                )
+            except (ValueError, TypeError):
+                ax_e2.set_yscale(eps2_yscale_var.get())
 
             # ---- eps1 panel ----
             ax_e1.plot(energies, eps1_data, "k.-", ms=3, lw=0.8, label="data eps1")
@@ -801,6 +810,7 @@ def show_fit_epsilon_dialog(tab) -> None:
         "cid_motion": None,
     }
     _zoom_eps2_status_var = tk.StringVar(value="")  # shows "ε2 zoom: click-drag" hint
+    eps2_yscale_var = tk.StringVar(value='linear')   # 'linear' | 'log'
 
     def _connect_eps2_zoom(ax_e2):
         """Wire button/motion/release events on ax_e2 for rubber-band zoom.
@@ -975,6 +985,15 @@ def show_fit_epsilon_dialog(tab) -> None:
     ).pack(side="left", padx=2)
     ttk.Button(
         eps2_btn_row, text="Reset ε2 zoom", command=_reset_eps2,
+    ).pack(side="left", padx=2)
+    ttk.Label(eps2_btn_row, text="Y:").pack(side="left", padx=(12, 2))
+    ttk.Radiobutton(
+        eps2_btn_row, text="linear", variable=eps2_yscale_var,
+        value="linear", command=lambda: _redraw_preview_local(),
+    ).pack(side="left", padx=2)
+    ttk.Radiobutton(
+        eps2_btn_row, text="log", variable=eps2_yscale_var,
+        value="log", command=lambda: _redraw_preview_local(),
     ).pack(side="left", padx=2)
     ttk.Label(
         eps2_btn_row, textvariable=_zoom_eps2_status_var,

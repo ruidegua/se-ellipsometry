@@ -86,6 +86,7 @@ class GeneratorTab:
 
         # X-axis unit for plots: 'wavelength' (nm) or 'energy' (eV)
         self.x_unit_var = tk.StringVar(value='wavelength')
+        self.eps2_yscale_var = tk.StringVar(value='linear')   # 'linear' | 'log'
         # Cache the energy array so toggling unit doesn't re-compute
         self._last_energy = None
 
@@ -199,6 +200,16 @@ class GeneratorTab:
         ttk.Radiobutton(
             xbar, text="energy (eV)", variable=self.x_unit_var,
             value="energy", command=self._on_x_unit_change,
+        ).pack(side="left", padx=2)
+        # eps2 Y-axis scale toggle (next to x-axis toggle)
+        ttk.Label(xbar, text="eps2 Y:").pack(side="left", padx=(12, 2))
+        ttk.Radiobutton(
+            xbar, text="linear", variable=self.eps2_yscale_var,
+            value="linear", command=self._on_x_unit_change,
+        ).pack(side="left", padx=2)
+        ttk.Radiobutton(
+            xbar, text="log", variable=self.eps2_yscale_var,
+            value="log", command=self._on_x_unit_change,
         ).pack(side="left", padx=2)
         self.plot_tabs = ttk.Notebook(right)
         self.plot_tabs.pack(fill="both", expand=True)
@@ -371,6 +382,17 @@ class GeneratorTab:
             self.ax_eps2.set_ylabel('eps2')
             self.ax_eps2.set_xlabel(xlabel)
             self.ax_eps2.grid(True)
+        # Apply eps2 Y-axis scale (linear/log) from toggle.
+        # `nonpositive='clip'` lets matplotlib handle eps2=0/negative
+        # without crashing (clamps to small positive for log).
+        try:
+            self.ax_eps2.set_yscale(
+                self.eps2_yscale_var.get(),
+                nonpositive='clip' if self.eps2_yscale_var.get() == 'log' else 'mask',
+            )
+        except (ValueError, TypeError):
+            # Fallback for older matplotlib without nonpositive kwarg
+            self.ax_eps2.set_yscale(self.eps2_yscale_var.get())
         self.fig_eps.tight_layout()
         self.canvas_eps.draw()
 
