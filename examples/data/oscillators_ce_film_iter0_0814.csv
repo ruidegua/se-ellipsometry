@@ -1,0 +1,13 @@
+model_idx,kind,pname,value,vary,lb,ub
+1,Film_Drude,wp,3.94015,True,0.1,10
+1,Film_Drude,gamma,0.1,True,0.1,2
+1,Film_Drude,einf,0,False,0,5
+2,Film_Lorentz,Am,1.90216,True,0.001,50
+2,Film_Lorentz,Br,0.05,True,0.05,5
+2,Film_Lorentz,En,0.55152,True,0.5,6
+2,Film_Lorentz,Einf,0.469095,True,0,5
+3,Film_Lorentz,Am,0.00167078,True,0.001,50
+3,Film_Lorentz,Br,0.05,True,0.05,5
+3,Film_Lorentz,En,0.969108,True,0.5,6
+3,Film_Lorentz,Einf,0,False,0,5
+4,Film,thickness_A,200,True,180,220
