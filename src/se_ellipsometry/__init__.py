@@ -47,9 +47,15 @@ from se_ellipsometry.core import (
 from se_ellipsometry.fitting import FitResult, fit, fit_de
 from se_ellipsometry.io import HAS_RII, scan_database
 from se_ellipsometry.optics import (
+    BSplineEpsilon,
+    BSplineFitResult,
+    energy_eV_to_wavelength_nm,
+    fit_bspline_epsilon,
+    forward_psi_delta_from_eps,
     generate,
     invert_dataframe,
     invert_single,
+    wavelength_nm_to_energy_eV,
 )
 
 __all__ = [
@@ -71,6 +77,11 @@ __all__ = [
     "fit",
     "fit_de",
     # optics
+    "BSplineEpsilon",
+    "BSplineFitResult",
+    "energy_eV_to_wavelength_nm",
+    "fit_bspline_epsilon",
+    "forward_psi_delta_from_eps",
     "generate",
     "invert_dataframe",
     "invert_single",
@@ -81,4 +92,5 @@ __all__ = [
     "make_mixed_layer",
     "scan_database",
     "wavelength_to_energy",
+    "wavelength_nm_to_energy_eV",
 ]

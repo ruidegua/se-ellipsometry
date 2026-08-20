@@ -22,8 +22,11 @@ def main() -> int:
     if sys.argv[1] == "fit":
         from .fit import fit_main
         return fit_main(sys.argv[2:])
+    if sys.argv[1] == "bspline":
+        from .bspline import bspline_main
+        return bspline_main(sys.argv[2:])
     print(f"Unknown subcommand: {sys.argv[1]!r}", file=sys.stderr)
-    print("Try: gui | gen | fit", file=sys.stderr)
+    print("Try: gui | gen | fit | bspline", file=sys.stderr)
     return 2
 
 

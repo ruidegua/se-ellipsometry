@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-08-20
+
+### Added
+- **`optics/se_bspline.py` -- B-spline inversion of (Psi, Delta) for bare substrate** (v0.2.0).
+  Given measured (Psi, Delta, AOI) at N wavelengths, fits the substrate
+  dielectric function eps(omega) = eps1(omega) + i*eps2(omega) as two
+  independent B-splines. eps2 is parameterized as exp(B @ c2) (always >= 0
+  by construction); eps1 is linear (B @ c1, can be negative in metallic
+  regime). This is the standard "General Oscillator" approach used in
+  commercial SE software (WVASE, SpectraRay).
+  - `BSplineEpsilon`: cubic B-spline on energy-uniform knots, n_internal_knots parameter
+  - `forward_psi_delta_from_eps(eps1, eps2, aoi)`: 2-medium Fresnel (refellips Delta_Psi_TMM)
+  - `fit_bspline_epsilon(...)`: LM fit with optional K-K regularization (kk_weight)
+  - `BSplineFitResult` dataclass with c1/c2 coeffs, fitted eps curves, RMSE, chi2_red
+  - `build_kk_matrix(omega)`: Kramers-Kronig Hilbert transform matrix (provided for the
+    optional kk_weight>0 regularization path)
+  - `wavelength_nm_to_energy_eV`, `energy_eV_to_wavelength_nm` unit conversions
+  - Public API: `from se_ellipsometry import fit_bspline_epsilon, BSplineEpsilon, BSplineFitResult, ...`
+  - CLI: `python -m se_ellipsometry bspline --data synth.csv --out result.json --epsout eps.csv`
+  - Demo: `python examples/bspline_inversion_demo.py`
+  - 17 unit tests in `tests/test_bspline.py` (all pass)
+- **Design rationale -- decoupled ε1/ε2 parameterization**:
+  The "K-K consistent" approach (parameterize only ε2, derive ε1 via K-K Hilbert
+  transform matrix) was attempted first. The K-K matrix built via trapezoidal
+  rule on the singular kernel ω'/(ω'²-ω²) had ~0.5-1.0 RMS error in ε1 near
+  sharp Lorentz resonances, regardless of grid resolution, because the singular
+  neighborhood dominates the discretization error. The decoupled approach
+  (independent ε1, ε2 splines, optionally with a soft K-K penalty) gives
+  accurate data fits with RMS ε recovery ~0.025 on a 1-5 eV Lorentz substrate
+  with 20 internal knots. K-K consistency can be enforced as an OPTIONAL
+  penalty via `kk_weight > 0`; see docs in `optics/se_bspline.py` for details.
+- **Initial guess from analytical pseudodielectric function**:
+  `_initial_coeffs_from_inversion` reuses `se_inversion.invert_single` to get
+  a noisy initial ε2, then fits a spline to log|ε2| (sign-flip safe across
+  Delta conventions). Provides robust convergence from any flat or random
+  starting point.
+- **NaN-safety guard**: extreme spline coefficients that would produce ε2 =
+  inf are replaced with a large constant in the residual, so the LM optimizer
+  never sees NaN and can always climb back to a valid region.
+
 ## [Unreleased]
 
 ### Fixed
