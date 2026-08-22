@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-08-22
+
+### Added
+- **GUI integration: B-spline inversion dialog** (v0.2.1).
+  New button in the Fitter tab's `[0 Tools]` section:
+  `B-spline inversion (bare substrate)` → `show_bspline_dialog(tab)`.
+  Mirrors the CLI flag set with Tk widgets (Spinbox / Entry / Checkbutton):
+    - N internal knots (default 10)
+    - Spline degree (default 3, cubic)
+    - K-K weight (default 0 = off; 0.1–1.0 regularizes)
+    - Max nfev (default 500)
+    - ε∞ (default 1.0)
+    - ☑ Seed from analytical inversion
+    - ☑ Verbose optimizer output
+  Layout: parameters frame / Run button + status / scrolledtext results /
+  4-panel matplotlib embed (ε1, ε2, ψ residual, Δ residual) /
+  action row.
+  After fit:
+    - 📁 Export CSV (wavelength_nm, omega_eV, ε1, ε2)
+    - 📁 Export JSON (full BSplineFitResult + knobs)
+    - 🔁 "Fit parametric to inverted ε" → pre-populates
+      `tab.last_inversion` with a `{wavelength_nm, eps1, eps2, source='bspline'}`
+      dict so the existing `show_fit_epsilon_dialog` picks up the
+      bspline ε (smoother than analytical point-by-point inversion;
+      can be K-K-regularized if kk_weight > 0).
+    - Result cached on `tab.last_bspline` for downstream workflows.
+- **`tests/test_bspline_gui.py`** (new, 12 tests, all pass):
+    - 8 source-inspection tests verifying the Tools button, action
+      method, dialog function, exposed knobs, and export/handoff wiring
+    - 4 GUI smoke tests (Tk required, `@pytest.mark.gui`):
+      * Dialog opens cleanly with all action buttons
+      * Clicking Run populates `tab.last_bspline` with finite RMSE +
+        positive ε2 (passive-medium constraint)
+      * Run enables Export CSV / Export JSON / Handoff buttons
+      * Handoff populates `tab.last_inversion` with source='bspline'
+
+### Files
+- `src/se_ellipsometry/gui/fitter_tab.py` — added 4th Tools button +
+  `_action_bspline_inversion` method (lazy-imports the dialog).
+- `src/se_ellipsometry/gui/fitter_tools.py` — added
+  `show_bspline_dialog(tab)` (~280 lines), wired module docstring +
+  `__all__`.
+- `tests/test_bspline_gui.py` — new.
+
+### Notes
+- Scope: BARE SUBSTRATE only (single interface, no film). Film data
+  → use the layered Fit tab workflow. A film-aware B-spline
+  extension (Abeles matrix) is a natural v0.2.x follow-up.
+- Threading: runs synchronously like all other tools dialogs
+  (no `threading`/`after_idle` in the GUI codebase). B-spline fit on
+  ~60 wavelengths finishes in < 1 s; longer datasets may briefly
+  freeze the UI — add threading if that becomes a complaint.
+
 ## [0.2.0] - 2026-08-20
 
 ### Added

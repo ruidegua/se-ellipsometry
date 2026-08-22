@@ -5,8 +5,9 @@ Phase 19: full port of the legacy SE_GUIFit_v0.9.8.py tools:
   show_invert_dialog(tab)          -- _action_invert_to_nk
   show_fit_epsilon_dialog(tab)     -- _action_fit_epsilon_analytic (v0.9.2 unified)
   show_epsilon_spectrum(tab)       -- _action_show_epsilon2
+  show_bspline_dialog(tab)         -- _action_bspline_inversion  (v0.2.1)
 
-All three receive the FitterTab instance so they can read data / layers
+All four receive the FitterTab instance so they can read data / layers
 and write results back (log, apply_to_substrate, last_* caches).
 """
 
@@ -1173,6 +1174,469 @@ def show_fit_epsilon_dialog(tab) -> None:
 
 
 # ---------------------------------------------------------------------------
+# B-spline inversion (bare substrate)
+# ---------------------------------------------------------------------------
+
+def show_bspline_dialog(tab) -> None:
+    """Fit ε(ω) from bare-substrate (Ψ, Δ) using decoupled B-splines.
+
+    v0.2.1 GUI integration. Mirrors the CLI flag set:
+        --n-knots --degree --kk-weight --max-nfev --eps-inf
+        --no-seed --verbose
+
+    After a successful fit:
+        - 4-panel matplotlib plot: ε1(ω), ε2(ω), Δψ residuals, Δδ residuals
+        - Results panel: RMSE ψ/Δ, χ²_red, nfev, success, K-K residual
+        - Export CSV (wavelength_nm, omega_eV, eps1, eps2)
+        - Export JSON (full BSplineFitResult + knobs)
+        - "Fit parametric to inverted ε" → pre-populates tab.last_inversion
+          so the existing show_fit_epsilon_dialog picks up the bspline ε
+          (smoother than analytical point-by-point inversion; can be K-K-
+          regularized if --kk-weight > 0).
+
+    Scope: bare substrate (single interface). For a film on a known
+    substrate, use the layered Fit tab workflow instead.
+    """
+    if not tab._require_data():
+        return
+
+    from se_ellipsometry.optics.se_bspline import (
+        energy_eV_to_wavelength_nm,
+        fit_bspline_epsilon,
+        wavelength_nm_to_energy_eV,
+    )
+
+    # Pre-compute energies for display + plot axes
+    wl_nm = np.asarray(tab.wavelengths, dtype=float)
+    omega_eV = wavelength_nm_to_energy_eV(wl_nm)
+    n_pts = len(wl_nm)
+    wl_min, wl_max = float(wl_nm.min()), float(wl_nm.max())
+
+    win = tk.Toplevel(tab.frame)
+    win.title("B-spline inversion (bare substrate)")
+    win.geometry("1100x820")
+    # Open maximized (matches show_fit_epsilon_dialog convention).
+    try:
+        win.state("zoomed")
+    except tk.TclError:
+        try:
+            win.wm_attributes("-zoomed", True)
+        except tk.TclError:
+            pass
+
+    info = ttk.Label(
+        win,
+        text=(
+            "Fit ε(ω) = ε1(ω) + i·ε2(ω) as two decoupled cubic B-splines "
+            "to bare-substrate (Ψ, Δ).  Smoother than point-by-point "
+            "analytical inversion; optional K-K regularization.  After "
+            "Fit you can export CSV/JSON or hand off to a parametric "
+            "Lorentz/TaucLorentz fit.\n"
+            f"Scope: BARE SUBSTRATE only. Film data → use the layered Fit "
+            f"workflow instead.\n"
+            f"Data: {n_pts} points in λ∈[{wl_min:.1f}, {wl_max:.1f}] nm."
+        ),
+        foreground="gray", justify=tk.LEFT, wraplength=1060,
+    )
+    info.pack(fill="x", padx=8, pady=4)
+
+    # ----- Parameters frame -----
+    params_frame = ttk.LabelFrame(win, text="Parameters", padding=5)
+    params_frame.pack(fill="x", padx=8, pady=4)
+
+    n_knots_var = tk.IntVar(value=10)
+    degree_var = tk.IntVar(value=3)
+    kk_weight_var = tk.DoubleVar(value=0.0)
+    max_nfev_var = tk.IntVar(value=500)
+    eps_inf_var = tk.DoubleVar(value=1.0)
+    seed_var = tk.BooleanVar(value=True)
+    verbose_var = tk.BooleanVar(value=False)
+
+    def _add_param(row, label, widget, hint=""):
+        ttk.Label(params_frame, text=label).grid(
+            row=row, column=0, sticky="w", padx=(4, 2), pady=2,
+        )
+        widget.grid(row=row, column=1, sticky="ew", padx=2, pady=2)
+        if hint:
+            ttk.Label(params_frame, text=hint, foreground="gray").grid(
+                row=row, column=2, sticky="w", padx=2, pady=2,
+            )
+
+    params_frame.columnconfigure(1, weight=1)
+    _add_param(0, "N internal knots:", ttk.Spinbox(
+        params_frame, from_=2, to=40, textvariable=n_knots_var, width=6,
+    ), "(default 10)")
+    _add_param(1, "Spline degree:", ttk.Spinbox(
+        params_frame, from_=1, to=5, textvariable=degree_var, width=6,
+    ), "(default 3 = cubic)")
+    _add_param(2, "K-K weight:", ttk.Entry(
+        params_frame, textvariable=kk_weight_var, width=8,
+    ), "(0 = off; 0.1–1.0 regularizes)")
+    _add_param(3, "Max nfev:", ttk.Spinbox(
+        params_frame, from_=10, to=10000, increment=50,
+        textvariable=max_nfev_var, width=8,
+    ), "(default 500)")
+    _add_param(4, "ε∞:", ttk.Entry(
+        params_frame, textvariable=eps_inf_var, width=8,
+    ), "(high-freq limit, default 1.0)")
+    ttk.Checkbutton(
+        params_frame, text="Seed from analytical inversion",
+        variable=seed_var,
+    ).grid(row=5, column=1, sticky="w", padx=2, pady=2)
+    ttk.Checkbutton(
+        params_frame, text="Verbose optimizer output",
+        variable=verbose_var,
+    ).grid(row=6, column=1, sticky="w", padx=2, pady=2)
+
+    # ----- Run button + status -----
+    run_frame = ttk.Frame(win)
+    run_frame.pack(fill="x", padx=8, pady=2)
+    run_btn = ttk.Button(run_frame, text="Run B-spline fit")
+    run_btn.pack(side="left", padx=4)
+    status_var = tk.StringVar(value="Ready.")
+    ttk.Label(run_frame, textvariable=status_var, foreground="gray").pack(
+        side="left", padx=8,
+    )
+
+    # ----- Results text -----
+    results_frame = ttk.LabelFrame(win, text="Results", padding=4)
+    results_frame.pack(fill="x", padx=8, pady=4)
+    results_text = scrolledtext.ScrolledText(
+        results_frame, height=7, width=110, font=("Courier", 9),
+    )
+    results_text.pack(fill="x", padx=2, pady=2)
+
+    # ----- 4-panel plot -----
+    plot_frame = ttk.LabelFrame(win, text="Fit", padding=4)
+    plot_frame.pack(fill="both", expand=True, padx=8, pady=4)
+    fig = Figure(figsize=(10, 5.5), dpi=100)
+    axes = [
+        fig.add_subplot(221),  # eps1
+        fig.add_subplot(222),  # eps2
+        fig.add_subplot(223),  # psi residual
+        fig.add_subplot(224),  # delta residual
+    ]
+    for ax, title in zip(
+        axes,
+        ["ε₁(ω): data + fit", "ε₂(ω): data + fit",
+         "Ψ residual (deg)", "Δ residual (deg)"],
+    ):
+        ax.set_title(title)
+        ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    canvas, toolbar = embed_matplotlib(plot_frame, fig)
+
+    # ----- Action row -----
+    actions_frame = ttk.Frame(win)
+    actions_frame.pack(fill="x", padx=8, pady=4)
+    export_csv_btn = ttk.Button(
+        actions_frame, text="📁 Export CSV", state="disabled",
+    )
+    export_csv_btn.pack(side="left", padx=4)
+    export_json_btn = ttk.Button(
+        actions_frame, text="📁 Export JSON", state="disabled",
+    )
+    export_json_btn.pack(side="left", padx=4)
+    handoff_btn = ttk.Button(
+        actions_frame,
+        text="🔁 Fit parametric to inverted ε",
+        state="disabled",
+    )
+    handoff_btn.pack(side="left", padx=12)
+    ttk.Label(
+        actions_frame,
+        text=(
+            "(CSV: wavelength_nm, omega_eV, ε1, ε2  |  "
+            "JSON: full BSplineFitResult + knobs)"
+        ),
+        foreground="gray",
+    ).pack(side="left", padx=8)
+
+    # State container that closures can mutate
+    state = {"result": None}
+
+    def _write_results(result) -> None:
+        results_text.delete("1.0", tk.END)
+        if result is None:
+            return
+        lines = [
+            f"nfev:           {result.nfev}",
+            f"success:        {result.success}",
+            f"RMSE Ψ:         {result.rmse_psi:.4e} deg",
+            f"RMSE Δ:         {result.rmse_delta:.4e} deg",
+            f"χ²_red:         {result.chi2_red:.4e}",
+            f"n_data:         {result.n_data}",
+            f"n_vary:         {result.n_vary}",
+            f"n_coeffs:       {result.spline.n_coeffs}",
+            f"knots (int.):   {result.spline.n_internal_knots}",
+            f"degree:         {result.spline.degree}",
+            f"ε∞:             {result.spline.eps_inf}",
+        ]
+        if float(kk_weight_var.get()) > 0:
+            lines.append(f"K-K residual:   {result.kk_residual:.4e}")
+        lines.append(f"optimizer:      {result.message}")
+        results_text.insert("1.0", "\n".join(lines))
+
+    def _redraw_plot(result) -> None:
+        for ax in axes:
+            ax.clear()
+            ax.grid(True, alpha=0.3)
+
+        # Analytical inversion for the "data" curves
+        try:
+            from se_ellipsometry.optics.se_inversion import (
+                detect_delta_convention, invert_dataframe,
+            )
+            aoi_arr = (tab.aois if tab.aois is not None
+                       else np.full(n_pts, float(tab.aoi)))
+            sign = detect_delta_convention(
+                np.asarray(tab.psi_meas, dtype=float),
+                np.asarray(tab.delta_meas, dtype=float),
+                n_ambient=1.0,
+            )
+            delta_use = sign["suggested_delta"]
+            df_inv = invert_dataframe(
+                np.asarray(tab.psi_meas, dtype=float),
+                delta_use,
+                aoi_arr, n_ambient=1.0, wavelength_nm=wl_nm,
+            )
+            eps1_inv = df_inv["eps1"].to_numpy()
+            eps2_inv = df_inv["eps2"].to_numpy()
+            inv_ok = True
+        except Exception as e:
+            tab.log(f"  ! analytical inversion for plot failed: {e}")
+            eps1_inv = eps2_inv = None
+            inv_ok = False
+
+        # ε1 panel
+        ax = axes[0]
+        if inv_ok:
+            ax.plot(omega_eV, eps1_inv, "o", ms=3, color="C0", alpha=0.5,
+                    label="analytic inversion")
+        ax.plot(omega_eV, result.eps1_fit, "-", color="C0", lw=1.5,
+                label="bspline fit")
+        ax.set_xlabel("ω (eV)")
+        ax.set_ylabel("ε₁")
+        ax.set_title("ε₁(ω): data + fit")
+        ax.legend(fontsize=8)
+
+        # ε2 panel
+        ax = axes[1]
+        if inv_ok:
+            ax.plot(omega_eV, np.maximum(eps2_inv, 1e-6), "o", ms=3,
+                    color="C1", alpha=0.5, label="analytic inversion")
+        ax.plot(omega_eV, result.eps2_fit, "-", color="C1", lw=1.5,
+                label="bspline fit")
+        ax.set_yscale("log")
+        ax.set_xlabel("ω (eV)")
+        ax.set_ylabel("ε₂")
+        ax.set_title("ε₂(ω): data + fit")
+        ax.legend(fontsize=8)
+
+        # Ψ residual
+        ax = axes[2]
+        psi_res = np.asarray(tab.psi_meas, dtype=float) - result.psi_fit
+        ax.axhline(0, color="k", lw=0.5)
+        ax.plot(omega_eV, psi_res, "o-", ms=3, color="C2")
+        ax.set_xlabel("ω (eV)")
+        ax.set_ylabel("Ψ_meas − Ψ_fit (deg)")
+        ax.set_title(f"Ψ residual (RMSE={result.rmse_psi:.3e}°)")
+
+        # Δ residual
+        ax = axes[3]
+        delta_res = np.asarray(tab.delta_meas, dtype=float) - result.delta_fit
+        ax.axhline(0, color="k", lw=0.5)
+        ax.plot(omega_eV, delta_res, "o-", ms=3, color="C3")
+        ax.set_xlabel("ω (eV)")
+        ax.set_ylabel("Δ_meas − Δ_fit (deg)")
+        ax.set_title(f"Δ residual (RMSE={result.rmse_delta:.3e}°)")
+
+        fig.tight_layout()
+        canvas.draw_idle()
+
+    def _set_actions_enabled(enabled: bool) -> None:
+        st = "normal" if enabled else "disabled"
+        export_csv_btn.config(state=st)
+        export_json_btn.config(state=st)
+        handoff_btn.config(state=st)
+
+    def _do_run() -> None:
+        # Validation
+        try:
+            n_k = int(n_knots_var.get())
+            deg = int(degree_var.get())
+            kkw = float(kk_weight_var.get())
+            mnf = int(max_nfev_var.get())
+            einf = float(eps_inf_var.get())
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Bad input", f"Could not parse parameter: {e}")
+            return
+        if n_k < 0 or deg < 1 or mnf < 1:
+            messagebox.showerror(
+                "Bad input",
+                "Need 0 ≤ n_knots, 1 ≤ degree, 1 ≤ max_nfev.",
+            )
+            return
+
+        run_btn.config(state="disabled")
+        _set_actions_enabled(False)
+        status_var.set(f"Fitting (≤ {mnf} nfev)…")
+        win.update_idletasks()
+        try:
+            aoi_arr = (tab.aois if tab.aois is not None
+                       else np.full(n_pts, float(tab.aoi)))
+            result = fit_bspline_epsilon(
+                np.asarray(tab.psi_meas, dtype=float),
+                np.asarray(tab.delta_meas, dtype=float),
+                aoi_arr, omega_eV,
+                n_internal_knots=n_k,
+                degree=deg,
+                eps_inf=einf,
+                kk_weight=kkw,
+                max_nfev=mnf,
+                seed_from_inversion=bool(seed_var.get()),
+                verbose=bool(verbose_var.get()),
+            )
+        except Exception as e:
+            status_var.set(f"Failed: {e}")
+            tab.log(f"  ✗ B-spline inversion failed: {e}")
+            messagebox.showerror("B-spline fit failed", str(e))
+            run_btn.config(state="normal")
+            return
+
+        state["result"] = result
+        # Cache for downstream workflows (handoff to eps-fit).
+        tab.last_bspline = {
+            "wavelength_nm": wl_nm.copy(),
+            "omega_eV": omega_eV.copy(),
+            "eps1": np.asarray(result.eps1_fit, dtype=float).copy(),
+            "eps2": np.asarray(result.eps2_fit, dtype=float).copy(),
+            "rmse_psi": float(result.rmse_psi),
+            "rmse_delta": float(result.rmse_delta),
+            "chi2_red": float(result.chi2_red),
+            "nfev": int(result.nfev),
+            "success": bool(result.success),
+            "kk_residual": float(result.kk_residual),
+            "n_internal_knots": n_k,
+            "degree": deg,
+            "eps_inf": einf,
+            "kk_weight": kkw,
+            "result": result,  # full BSplineFitResult for JSON export
+        }
+        status_var.set(
+            f"Done. RMSE Ψ={result.rmse_psi:.3e}° "
+            f"Δ={result.rmse_delta:.3e}°  χ²_red={result.chi2_red:.3e}  "
+            f"nfev={result.nfev}"
+        )
+        tab.log(
+            f"  ✓ B-spline inversion: n_knots={n_k} degree={deg} "
+            f"kk_weight={kkw} → RMSE Ψ={result.rmse_psi:.3e}° "
+            f"Δ={result.rmse_delta:.3e}° χ²_red={result.chi2_red:.3e} "
+            f"nfev={result.nfev} success={result.success}"
+        )
+        _write_results(result)
+        _redraw_plot(result)
+        _set_actions_enabled(True)
+        run_btn.config(state="normal")
+
+    def _do_export_csv() -> None:
+        result = state["result"]
+        if result is None:
+            return
+        path = pick_save_path(win, default_name="bspline_eps.csv")
+        if not path:
+            return
+        try:
+            import csv as csv_mod
+            with open(path, "w", newline="") as f:
+                w = csv_mod.writer(f)
+                w.writerow(["wavelength_nm", "omega_eV", "eps1", "eps2"])
+                for i in range(len(result.omega_eV)):
+                    w.writerow([
+                        float(energy_eV_to_wavelength_nm(result.omega_eV[i])),
+                        float(result.omega_eV[i]),
+                        float(result.eps1_fit[i]),
+                        float(result.eps2_fit[i]),
+                    ])
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e))
+            return
+        tab.log(f"  ✓ B-spline ε(ω) → CSV: {path}")
+        status_var.set(f"Saved {path}")
+
+    def _do_export_json() -> None:
+        result = state["result"]
+        if result is None:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=win, title="Save B-spline result as JSON",
+            defaultextension=".json", initialfile="bspline_result.json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            import json as json_mod
+            out = {
+                "omega_eV": np.asarray(result.omega_eV).tolist(),
+                "eps1_fit": np.asarray(result.eps1_fit).tolist(),
+                "eps2_fit": np.asarray(result.eps2_fit).tolist(),
+                "psi_fit": np.asarray(result.psi_fit).tolist(),
+                "delta_fit": np.asarray(result.delta_fit).tolist(),
+                "rmse_psi": float(result.rmse_psi),
+                "rmse_delta": float(result.rmse_delta),
+                "chi2_red": float(result.chi2_red),
+                "n_data": int(result.n_data),
+                "n_vary": int(result.n_vary),
+                "nfev": int(result.nfev),
+                "success": bool(result.success),
+                "message": str(result.message),
+                "kk_residual": float(result.kk_residual),
+                "n_internal_knots": int(n_knots_var.get()),
+                "degree": int(degree_var.get()),
+                "eps_inf": float(eps_inf_var.get()),
+                "kk_weight": float(kk_weight_var.get()),
+            }
+            with open(path, "w") as f:
+                json_mod.dump(out, f, indent=2)
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e))
+            return
+        tab.log(f"  ✓ B-spline result → JSON: {path}")
+        status_var.set(f"Saved {path}")
+
+    def _do_handoff() -> None:
+        bs = getattr(tab, "last_bspline", None)
+        if bs is None:
+            return
+        # Pre-populate last_inversion in the format show_fit_epsilon_dialog
+        # already understands (eps1/eps2 on the wavelength grid). The
+        # `sign_corrected=False` here means "no sign correction" because
+        # the bspline already absorbed the Delta convention internally.
+        tab.last_inversion = {
+            "wavelength_nm": bs["wavelength_nm"],
+            "eps1": bs["eps1"],
+            "eps2": bs["eps2"],
+            "sign_corrected": False,
+            "sign_check": {
+                "sign_correct": True,
+                "k_negative_fraction": 0.0,
+            },
+            "source": "bspline",  # marker for traceability
+        }
+        tab.log(
+            f"  → handing off bspline ε(ω) (RMSE Ψ={bs['rmse_psi']:.3e}°) "
+            f"to parametric fit dialog"
+        )
+        show_fit_epsilon_dialog(tab)
+
+    run_btn.config(command=_do_run)
+    export_csv_btn.config(command=_do_export_csv)
+    export_json_btn.config(command=_do_export_json)
+    handoff_btn.config(command=_do_handoff)
+
+
+# ---------------------------------------------------------------------------
 # Show ε(ω) spectrum (model)
 # ---------------------------------------------------------------------------
 
@@ -1332,4 +1796,9 @@ def show_epsilon_spectrum(tab) -> None:
         )
 
 
-__all__ = ["show_epsilon_spectrum", "show_fit_epsilon_dialog", "show_invert_dialog"]
+__all__ = [
+    "show_bspline_dialog",
+    "show_epsilon_spectrum",
+    "show_fit_epsilon_dialog",
+    "show_invert_dialog",
+]

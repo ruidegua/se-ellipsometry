@@ -4,7 +4,8 @@ Phase 19: full feature parity with legacy SE_GUIFit_v0.9.8.py.
 
 Layout (left panel -> right plot):
     [0 Tools]  Invert Psi,Delta -> n,k,eps | Fit analytic inverted eps |
-               Show eps(omega) spectrum (model)
+               Show eps(omega) spectrum (model) |
+               B-spline inversion (bare substrate)
     [1 Data]   Load CSV + data label + X-axis lambda(nm) <-> E(eV)
     [2 Model]  + Add layer (insert before ambient) | scrollable layer stack
                | 预览曲线 (Generate Curve)
@@ -199,6 +200,10 @@ class FitterTab:
         ttk.Button(
             tools_frame, text="Show ε(ω) spectrum (model)",
             command=self._action_show_epsilon2,
+        ).pack(fill="x", padx=2, pady=1)
+        ttk.Button(
+            tools_frame, text="B-spline inversion (bare substrate)",
+            command=self._action_bspline_inversion,
         ).pack(fill="x", padx=2, pady=1)
 
         # ---- 1 Data ----
@@ -1126,6 +1131,12 @@ class FitterTab:
         from se_ellipsometry.gui.fitter_tools import show_epsilon_spectrum
 
         show_epsilon_spectrum(self)
+
+    def _action_bspline_inversion(self) -> None:
+        """Open the B-spline inversion dialog (bare substrate)."""
+        from se_ellipsometry.gui.fitter_tools import show_bspline_dialog
+
+        show_bspline_dialog(self)
 
     def _action_import_oscillators_csv(self) -> None:
         """Load oscillators from a CSV exported by the eps-fit dialog.
