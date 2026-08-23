@@ -128,6 +128,16 @@ class FitterTab:
         self.initial_params_snapshot: dict | None = None
         self._suppress_plot_update = False
 
+        # Trim / sub-range cache. Populated by load_data() so the user
+        # can revert to the un-trimmed dataset via the Reset button in
+        # the Sub-range row of the Data section. _trim_active is True
+        # when self.wavelengths etc. differ from the orig_* snapshots.
+        self._orig_wavelengths: np.ndarray | None = None
+        self._orig_aois: np.ndarray | None = None
+        self._orig_psi_meas: np.ndarray | None = None
+        self._orig_delta_meas: np.ndarray | None = None
+        self._trim_active: bool = False
+
         # X axis + fit controls (v0.4 / v0.9.7)
         self.xaxis_mode = tk.StringVar(value="wavelength")
         self._n_starts_var = tk.IntVar(value=5)
@@ -225,6 +235,31 @@ class FitterTab:
             xrow, text="E (eV)", variable=self.xaxis_mode,
             value="energy", command=self.update_plot,
         ).pack(side="left", padx=4)
+
+        # ---- Sub-range (λ trim) ----
+        # Lets the user restrict the loaded spectrum to a wavelength
+        # window (e.g. drop noisy UV < 250 nm or NIR > 1700 nm). Affects
+        # every downstream consumer (B-spline dialog, eps-fit dialog,
+        # layered Fit) because they all read self.wavelengths /
+        # self.psi_meas / self.delta_meas directly. Reset restores the
+        # original Load-data arrays (snapshotted in load_data()).
+        trim_row = ttk.Frame(data_frame)
+        trim_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(trim_row, text="Sub-range λ (nm):").pack(side="left", padx=(0, 4))
+        self.wl_min_var = tk.DoubleVar(value=0.0)
+        self.wl_max_var = tk.DoubleVar(value=0.0)
+        ttk.Entry(trim_row, textvariable=self.wl_min_var, width=8).pack(side="left", padx=2)
+        ttk.Label(trim_row, text="–").pack(side="left")
+        ttk.Entry(trim_row, textvariable=self.wl_max_var, width=8).pack(side="left", padx=2)
+        self.trim_apply_btn = ttk.Button(
+            trim_row, text="Apply", command=self._action_apply_trim, width=7,
+        )
+        self.trim_apply_btn.pack(side="left", padx=(6, 2))
+        self.trim_reset_btn = ttk.Button(
+            trim_row, text="Reset", command=self._action_reset_trim, width=7,
+        )
+        self.trim_reset_btn.pack(side="left", padx=2)
+        self._update_trim_buttons_state()
 
         # ---- 2 Model ----
         model_frame = ttk.LabelFrame(left, text="2 Model: air | ... | substrate", padding=4)
@@ -341,11 +376,22 @@ class FitterTab:
             self.data_file = path
             self.aoi = float(np.median(self.aois))
             self.last_aoi_arr = self.aois.copy()
-            self.data_label.configure(
-                text=(f"{path.split('/')[-1].split(chr(92))[-1]}  |  N={len(arr)}  |  "
-                      f"λ∈[{arr[:, 0].min():.1f}, {arr[:, 0].max():.1f}] nm  |  "
-                      f"AOI∈[{arr[:, 1].min():.1f}, {arr[:, 1].max():.1f}]°")
-            )
+            # Snapshot the just-loaded arrays so the Sub-range row can
+            # restore them via Reset. The previous snapshot (if any) is
+            # overwritten -- a fresh Load always resets the trim state.
+            self._orig_wavelengths = arr[:, 0].copy()
+            self._orig_aois = arr[:, 1].copy()
+            self._orig_psi_meas = arr[:, 2].copy()
+            self._orig_delta_meas = arr[:, 3].copy()
+            self._trim_active = False
+            self._update_data_label()
+            # Sync the Sub-range entry defaults to the loaded bounds
+            try:
+                self.wl_min_var.set(float(arr[:, 0].min()))
+                self.wl_max_var.set(float(arr[:, 0].max()))
+            except (AttributeError, tk.TclError):
+                pass
+            self._update_trim_buttons_state()
             self.log(f"✓ Loaded {len(arr)} rows from {path}")
             if not any(
                 m for layer in self.layers if not layer.is_ambient
@@ -1195,6 +1241,161 @@ class FitterTab:
             messagebox.showwarning("No data", "请先导入数据")
             return False
         return True
+
+    # -----------------------------------------------------------------
+    # Sub-range (wavelength trim) helpers
+    # -----------------------------------------------------------------
+
+    def _update_data_label(self) -> None:
+        """Refresh the [1 Data] header label.
+
+        Shows the active (post-trim) wavelength range + point count, and
+        when a trim is active, an extra "(of M)" reminder + the original
+        range so the user can see at a glance how much was discarded.
+        """
+        if self.wavelengths is None or len(self.wavelengths) == 0:
+            return
+        fname = (self.data_file or "").split("/")[-1].split("\\")[-1]
+        wl = np.asarray(self.wavelengths, dtype=float)
+        ao = np.asarray(self.aois, dtype=float)
+        n_active = len(wl)
+        trim_suffix = ""
+        if self._trim_active and self._orig_wavelengths is not None:
+            orig_wl = self._orig_wavelengths
+            trim_suffix = (
+                f"  (of {len(orig_wl)} originally, "
+                f"was λ∈[{orig_wl.min():.1f}, {orig_wl.max():.1f}])"
+            )
+        self.data_label.configure(
+            text=(
+                f"{fname}  |  N={n_active}{trim_suffix}  |  "
+                f"λ∈[{wl.min():.1f}, {wl.max():.1f}] nm  |  "
+                f"AOI∈[{ao.min():.1f}, {ao.max():.1f}]°"
+            )
+        )
+
+    def _update_trim_buttons_state(self) -> None:
+        """Enable Reset only when a trim is currently active; Apply is
+        enabled whenever data is loaded."""
+        if not hasattr(self, "trim_apply_btn"):
+            return  # UI not built yet (called from __init__ order)
+        if self.wavelengths is None:
+            self.trim_apply_btn.state(["disabled"])
+            self.trim_reset_btn.state(["disabled"])
+            return
+        self.trim_apply_btn.state(["!disabled"])
+        if self._trim_active:
+            self.trim_reset_btn.state(["!disabled"])
+        else:
+            self.trim_reset_btn.state(["disabled"])
+
+    def _action_apply_trim(self) -> None:
+        """Restrict the active dataset to wl ∈ [wl_min_var, wl_max_var].
+
+        No-op (with a status message) if the requested range covers
+        exactly the current data, so the user can spam Apply without
+        making things worse. Reverse-range entries (min > max) are
+        auto-swapped. We use a boolean mask rather than np.searchsorted
+        so the function also handles non-monotonic wl grids (rare but
+        observed when measurements from multiple AOI scans are stacked).
+        """
+        if not self._require_data():
+            return
+        if self._orig_wavelengths is None:
+            messagebox.showwarning(
+                "No data", "Load a CSV first.", parent=self.frame,
+            )
+            return
+        try:
+            lo = float(self.wl_min_var.get())
+            hi = float(self.wl_max_var.get())
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Bad input", f"Could not parse range: {e}")
+            return
+        if lo > hi:
+            lo, hi = hi, lo
+            self.wl_min_var.set(lo)
+            self.wl_max_var.set(hi)
+        # Inclusive mask (no epsilon -- data are floats with >1 pm spacing,
+        # boundary tolerance isn't a real concern at SE resolution).
+        mask = (self._orig_wavelengths >= lo) & (self._orig_wavelengths <= hi)
+        n_keep = int(mask.sum())
+        if n_keep < 3:
+            messagebox.showwarning(
+                "Too few points",
+                f"Range [{lo:.1f}, {hi:.1f}] nm keeps only "
+                f"{n_keep} point(s); need at least 3 for fitting.",
+                parent=self.frame,
+            )
+            return
+        n_orig = len(self._orig_wavelengths)
+        if n_keep == n_orig:
+            # User applied the same range again (or the range covers
+            # everything). Clear any stale trim state but don't mutate.
+            if self._trim_active:
+                self._trim_active = False
+                self._update_data_label()
+                self._update_trim_buttons_state()
+                self.log(f"  Sub-range already covers all {n_keep} points; no trim active.")
+            else:
+                self.log(f"  Sub-range covers all {n_keep} points; nothing to trim.")
+            return
+        self.wavelengths = self._orig_wavelengths[mask].copy()
+        self.aois = self._orig_aois[mask].copy()
+        self.psi_meas = self._orig_psi_meas[mask].copy()
+        self.delta_meas = self._orig_delta_meas[mask].copy()
+        self.wl = self.wavelengths
+        self.last_aoi_arr = self.aois.copy()
+        self._trim_active = True
+        self._update_data_label()
+        self._update_trim_buttons_state()
+        self.log(
+            f"  ✓ Sub-range applied: λ∈[{lo:.1f}, {hi:.1f}] nm "
+            f"keeps {n_keep}/{n_orig} points "
+            f"({n_orig - n_keep} dropped)"
+        )
+        # Drop cached inversions -- they were computed on the previous
+        # grid and would otherwise desync from the new wavelength grid
+        # used by the eps-fit dialog.
+        for attr in ("last_inversion", "last_bspline", "last_eps_fit"):
+            if hasattr(self, attr):
+                setattr(self, attr, None)
+        # Re-render the main fit plot with the trimmed dataset.
+        try:
+            self.update_plot()
+        except Exception as e:
+            self.log(f"  ! update_plot after trim failed: {e}")
+
+    def _action_reset_trim(self) -> None:
+        """Restore the full dataset snapshotted at Load."""
+        if self._orig_wavelengths is None:
+            return
+        self.wavelengths = self._orig_wavelengths.copy()
+        self.aois = self._orig_aois.copy()
+        self.psi_meas = self._orig_psi_meas.copy()
+        self.delta_meas = self._orig_delta_meas.copy()
+        self.wl = self.wavelengths
+        self.last_aoi_arr = self.aois.copy()
+        self._trim_active = False
+        # Snap the Sub-range entries back to the original bounds too
+        try:
+            self.wl_min_var.set(float(self._orig_wavelengths.min()))
+            self.wl_max_var.set(float(self._orig_wavelengths.max()))
+        except (AttributeError, tk.TclError):
+            pass
+        self._update_data_label()
+        self._update_trim_buttons_state()
+        self.log(
+            f"  ✓ Sub-range reset: restored all {len(self._orig_wavelengths)} points"
+        )
+        # Same cache invalidation as Apply
+        for attr in ("last_inversion", "last_bspline", "last_eps_fit"):
+            if hasattr(self, attr):
+                setattr(self, attr, None)
+        try:
+            self.update_plot()
+        except Exception as e:
+            self.log(f"  ! update_plot after reset failed: {e}")
 
     # Backward-compat alias used by tools / tests
     @property
