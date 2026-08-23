@@ -87,13 +87,18 @@ def test_fitter_tab_has_substrate_export_actions():
     assert "Export substrate n,k,ε curves (CSV)" not in src
 
 
-def test_eps_fit_dialog_has_export_nke_button():
-    """The Fit-analytic-ε dialog has a new 'Export n,k,ε (CSV)' button."""
+def test_eps_fit_dialog_has_export_nk_button():
+    """The Fit-analytic-ε dialog has a 'Export nk (.nk)' button."""
     import inspect
     from se_ellipsometry.gui import fitter_tools as ft
     src = inspect.getsource(ft.show_fit_epsilon_dialog)
-    assert "Export n,k,ε" in src
-    assert "_do_export_nke_csv_local" in src
+    # New label
+    assert "Export nk (.nk)" in src
+    # New internal helper name
+    assert "_do_export_nk_local" in src
+    # Old label gone
+    assert "Export n,k,ε" not in src
+    assert "_do_export_nke_csv_local" not in src
 
 
 # ---------------------------------------------------------------------------
