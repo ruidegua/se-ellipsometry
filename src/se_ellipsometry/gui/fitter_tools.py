@@ -1382,23 +1382,46 @@ def show_bspline_dialog(tab) -> None:
             ax.clear()
             ax.grid(True, alpha=0.3)
 
-        # Analytical inversion for the "data" curves
+        # Use the SORTED inputs cached by _do_run so the analytical
+        # inversion and residuals are aligned with the fit grid
+        # (result.omega_eV is always ascending). Falls back to the
+        # original (unsorted) tab data when state has not been
+        # populated yet (e.g., if a future caller invokes _redraw_plot
+        # before _do_run completes) -- the fit result itself is unaffected.
+        omega_plot = state.get(
+            "omega_sorted",
+            np.asarray(omega_eV, dtype=float),
+        )
+        psi_plot = state.get(
+            "psi_sorted",
+            np.asarray(tab.psi_meas, dtype=float),
+        )
+        delta_plot = state.get(
+            "delta_sorted",
+            np.asarray(tab.delta_meas, dtype=float),
+        )
+        aoi_plot = state.get(
+            "aoi_sorted",
+            (tab.aois if tab.aois is not None
+             else np.full(n_pts, float(tab.aoi))),
+        )
+        wl_plot = state.get("wl_sorted", np.asarray(wl_nm, dtype=float))
+
+        # Analytical inversion for the "data" curves -- same grid as the fit
         try:
             from se_ellipsometry.optics.se_inversion import (
                 detect_delta_convention, invert_dataframe,
             )
-            aoi_arr = (tab.aois if tab.aois is not None
-                       else np.full(n_pts, float(tab.aoi)))
             sign = detect_delta_convention(
-                np.asarray(tab.psi_meas, dtype=float),
-                np.asarray(tab.delta_meas, dtype=float),
+                psi_plot,
+                delta_plot,
                 n_ambient=1.0,
             )
             delta_use = sign["suggested_delta"]
             df_inv = invert_dataframe(
-                np.asarray(tab.psi_meas, dtype=float),
+                psi_plot,
                 delta_use,
-                aoi_arr, n_ambient=1.0, wavelength_nm=wl_nm,
+                aoi_plot, n_ambient=1.0, wavelength_nm=wl_plot,
             )
             eps1_inv = df_inv["eps1"].to_numpy()
             eps2_inv = df_inv["eps2"].to_numpy()
@@ -1411,9 +1434,9 @@ def show_bspline_dialog(tab) -> None:
         # ε1 panel
         ax = axes[0]
         if inv_ok:
-            ax.plot(omega_eV, eps1_inv, "o", ms=3, color="C0", alpha=0.5,
+            ax.plot(omega_plot, eps1_inv, "o", ms=3, color="C0", alpha=0.5,
                     label="analytic inversion")
-        ax.plot(omega_eV, result.eps1_fit, "-", color="C0", lw=1.5,
+        ax.plot(result.omega_eV, result.eps1_fit, "-", color="C0", lw=1.5,
                 label="bspline fit")
         ax.set_xlabel("ω (eV)")
         ax.set_ylabel("ε₁")
@@ -1423,9 +1446,9 @@ def show_bspline_dialog(tab) -> None:
         # ε2 panel
         ax = axes[1]
         if inv_ok:
-            ax.plot(omega_eV, np.maximum(eps2_inv, 1e-6), "o", ms=3,
+            ax.plot(omega_plot, np.maximum(eps2_inv, 1e-6), "o", ms=3,
                     color="C1", alpha=0.5, label="analytic inversion")
-        ax.plot(omega_eV, result.eps2_fit, "-", color="C1", lw=1.5,
+        ax.plot(result.omega_eV, result.eps2_fit, "-", color="C1", lw=1.5,
                 label="bspline fit")
         ax.set_yscale("log")
         ax.set_xlabel("ω (eV)")
@@ -1435,18 +1458,18 @@ def show_bspline_dialog(tab) -> None:
 
         # Ψ residual
         ax = axes[2]
-        psi_res = np.asarray(tab.psi_meas, dtype=float) - result.psi_fit
+        psi_res = psi_plot - np.asarray(result.psi_fit, dtype=float)
         ax.axhline(0, color="k", lw=0.5)
-        ax.plot(omega_eV, psi_res, "o-", ms=3, color="C2")
+        ax.plot(result.omega_eV, psi_res, "o-", ms=3, color="C2")
         ax.set_xlabel("ω (eV)")
         ax.set_ylabel("Ψ_meas − Ψ_fit (deg)")
         ax.set_title(f"Ψ residual (RMSE={result.rmse_psi:.3e}°)")
 
         # Δ residual
         ax = axes[3]
-        delta_res = np.asarray(tab.delta_meas, dtype=float) - result.delta_fit
+        delta_res = delta_plot - np.asarray(result.delta_fit, dtype=float)
         ax.axhline(0, color="k", lw=0.5)
-        ax.plot(omega_eV, delta_res, "o-", ms=3, color="C3")
+        ax.plot(result.omega_eV, delta_res, "o-", ms=3, color="C3")
         ax.set_xlabel("ω (eV)")
         ax.set_ylabel("Δ_meas − Δ_fit (deg)")
         ax.set_title(f"Δ residual (RMSE={result.rmse_delta:.3e}°)")
@@ -1482,13 +1505,28 @@ def show_bspline_dialog(tab) -> None:
         _set_actions_enabled(False)
         status_var.set(f"Fitting (≤ {mnf} nfev)…")
         win.update_idletasks()
+        # Real SE data files are typically sorted by ASCENDING wavelength,
+        # which makes omega_eV = 1240 / wl DESCENDING. fit_bspline_epsilon
+        # auto-sorts and reports curves on the ascending omega grid; the
+        # GUI just needs to remember the permutation so the analytical-
+        # inversion overlay and residuals are computed on the same grid
+        # as the fit (otherwise points/curves would be misaligned with
+        # the plot x-axis).
+        sort_idx = np.argsort(omega_eV, kind="mergesort")
+        omega_sorted = np.asarray(omega_eV, dtype=float)[sort_idx]
+        wl_sorted = np.asarray(wl_nm, dtype=float)[sort_idx]
+        psi_sorted = np.asarray(tab.psi_meas, dtype=float)[sort_idx]
+        delta_sorted = np.asarray(tab.delta_meas, dtype=float)[sort_idx]
+        if tab.aois is not None:
+            aoi_sorted = np.asarray(tab.aois, dtype=float)[sort_idx]
+        else:
+            aoi_sorted = np.full(n_pts, float(tab.aoi))
         try:
-            aoi_arr = (tab.aois if tab.aois is not None
-                       else np.full(n_pts, float(tab.aoi)))
             result = fit_bspline_epsilon(
-                np.asarray(tab.psi_meas, dtype=float),
-                np.asarray(tab.delta_meas, dtype=float),
-                aoi_arr, omega_eV,
+                psi_sorted,
+                delta_sorted,
+                aoi_sorted,
+                omega_sorted,
                 n_internal_knots=n_k,
                 degree=deg,
                 eps_inf=einf,
@@ -1504,13 +1542,32 @@ def show_bspline_dialog(tab) -> None:
             run_btn.config(state="normal")
             return
 
+        # Cache the sorted grid + permutation so _redraw_plot can:
+        #   (a) use result.omega_eV (always ascending) as the x-axis,
+        #   (b) compute the analytical inversion on the SORTED input
+        #       arrays so eps_inv aligns with result.eps*_fit,
+        #   (c) compute per-point residuals using the SORTED psi/delta.
         state["result"] = result
+        state["sort_idx"] = sort_idx
+        state["omega_sorted"] = omega_sorted
+        state["wl_sorted"] = wl_sorted
+        state["psi_sorted"] = psi_sorted
+        state["delta_sorted"] = delta_sorted
+        state["aoi_sorted"] = aoi_sorted
+
         # Cache for downstream workflows (handoff to eps-fit).
+        # The eps-fit dialog expects eps1/eps2 on the SAME grid as
+        # `wavelength_nm` — typically the user's original (ascending)
+        # wavelength order — so map result.eps*_fit back to the
+        # original order via the inverse permutation. (Without this,
+        # the handoff's eps1/eps2 would be in ascending-energy order,
+        # which is upside down relative to tab.wavelengths.)
+        inv_idx = np.argsort(sort_idx, kind="mergesort")
         tab.last_bspline = {
             "wavelength_nm": wl_nm.copy(),
             "omega_eV": omega_eV.copy(),
-            "eps1": np.asarray(result.eps1_fit, dtype=float).copy(),
-            "eps2": np.asarray(result.eps2_fit, dtype=float).copy(),
+            "eps1": np.asarray(result.eps1_fit, dtype=float)[inv_idx].copy(),
+            "eps2": np.asarray(result.eps2_fit, dtype=float)[inv_idx].copy(),
             "rmse_psi": float(result.rmse_psi),
             "rmse_delta": float(result.rmse_delta),
             "chi2_red": float(result.chi2_red),
@@ -1548,15 +1605,21 @@ def show_bspline_dialog(tab) -> None:
             return
         try:
             import csv as csv_mod
+            # Export in the user's ORIGINAL (input) wavelength order so the
+            # CSV column ordering matches what they loaded. Internally the
+            # fit was done on ascending omega (result.omega_eV), so we
+            # inverse-permute the eps arrays back to the original order.
+            inv_idx = np.argsort(state["sort_idx"]) if "sort_idx" in state \
+                else np.arange(len(result.omega_eV))
             with open(path, "w", newline="") as f:
                 w = csv_mod.writer(f)
                 w.writerow(["wavelength_nm", "omega_eV", "eps1", "eps2"])
-                for i in range(len(result.omega_eV)):
+                for i in range(len(wl_nm)):
                     w.writerow([
-                        float(energy_eV_to_wavelength_nm(result.omega_eV[i])),
-                        float(result.omega_eV[i]),
-                        float(result.eps1_fit[i]),
-                        float(result.eps2_fit[i]),
+                        float(wl_nm[i]),
+                        float(omega_eV[i]),
+                        float(result.eps1_fit[inv_idx][i]),
+                        float(result.eps2_fit[inv_idx][i]),
                     ])
         except Exception as e:
             messagebox.showerror("Export failed", str(e))
@@ -1577,12 +1640,23 @@ def show_bspline_dialog(tab) -> None:
             return
         try:
             import json as json_mod
+            # Export arrays on the user's ORIGINAL input order (wavelength
+            # ascending). Internally the fit ran on ascending omega; we
+            # inverse-permute each result array so it matches wl_nm /
+            # omega_eV / tab.*_meas in their natural order.
+            inv_idx = np.argsort(state["sort_idx"]) if "sort_idx" in state \
+                else np.arange(len(result.omega_eV))
+            omega_out = np.asarray(omega_eV, dtype=float)
+            eps1_out = np.asarray(result.eps1_fit, dtype=float)[inv_idx]
+            eps2_out = np.asarray(result.eps2_fit, dtype=float)[inv_idx]
+            psi_out = np.asarray(result.psi_fit, dtype=float)[inv_idx]
+            delta_out = np.asarray(result.delta_fit, dtype=float)[inv_idx]
             out = {
-                "omega_eV": np.asarray(result.omega_eV).tolist(),
-                "eps1_fit": np.asarray(result.eps1_fit).tolist(),
-                "eps2_fit": np.asarray(result.eps2_fit).tolist(),
-                "psi_fit": np.asarray(result.psi_fit).tolist(),
-                "delta_fit": np.asarray(result.delta_fit).tolist(),
+                "omega_eV": omega_out.tolist(),
+                "eps1_fit": eps1_out.tolist(),
+                "eps2_fit": eps2_out.tolist(),
+                "psi_fit": psi_out.tolist(),
+                "delta_fit": delta_out.tolist(),
                 "rmse_psi": float(result.rmse_psi),
                 "rmse_delta": float(result.rmse_delta),
                 "chi2_red": float(result.chi2_red),

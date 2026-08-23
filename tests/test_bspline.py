@@ -354,3 +354,151 @@ def test_inversion_chi2_red_finite():
     # 2*41 data points - 2*8 = 12 params = 70 dof > 0
     assert result.chi2_red > 0
     assert np.isfinite(result.chi2_red)
+
+
+# ---------------------------------------------------------------------------
+# Auto-sort (real-world SE data is ascending wavelength = descending omega)
+# ---------------------------------------------------------------------------
+
+
+def test_fit_accepts_descending_omega():
+    """Real SE data has ascending wavelength; omega_eV = 1240/wl is descending.
+
+    Previously this raised `ValueError: omega_eV must be strictly
+    increasing` inside BSplineEpsilon.__init__. The fit should now
+    auto-sort and report a successful result on the ascending grid.
+    """
+    # Build truth on ASCENDING omega so we have a reference, then
+    # pass DESCENDING omega + corresponding psi/delta to the fitter.
+    omega_asc = np.linspace(1.0, 5.0, 41)
+    eps1_t, eps2_t = _make_lorentz_truth(omega_asc)
+    psi_full, delta_full = forward_psi_delta_from_eps(eps1_t, eps2_t, 70.0)
+
+    # Descend: real-world data shape
+    desc_order = np.argsort(-omega_asc)  # indices that put omega in descending order
+    omega_desc = omega_asc[desc_order]
+    psi_desc = psi_full[desc_order]
+    delta_desc = delta_full[desc_order]
+    # Sanity: omega_desc is strictly decreasing.
+    assert np.all(np.diff(omega_desc) < 0)
+
+    result = fit_bspline_epsilon(
+        psi_desc, delta_desc, 70.0, omega_desc,
+        n_internal_knots=20, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    assert result.success, f"fit failed: {result.message}"
+    # Result must be on ascending omega grid
+    assert np.all(np.diff(result.omega_eV) > 0), \
+        "result.omega_eV should be strictly ascending"
+    # Same N as input
+    assert len(result.omega_eV) == len(omega_desc)
+    # eps1_fit / eps2_fit recovered (tolerance: small because knots=20)
+    eps1_rms = float(np.sqrt(np.mean((result.eps1_fit - eps1_t) ** 2)))
+    eps2_rms = float(np.sqrt(np.mean((result.eps2_fit - eps2_t) ** 2)))
+    assert eps1_rms < 0.1, f"eps1 RMS {eps1_rms} > 0.1 (descending input)"
+    assert eps2_rms < 0.1, f"eps2 RMS {eps2_rms} > 0.1 (descending input)"
+    # psi/delta RMSE near machine precision for a noiseless Lorentz
+    assert result.rmse_psi < 0.5
+    assert result.rmse_delta < 0.5
+
+
+def test_fit_accepts_wavelength_order_independent_of_input():
+    """Fit result is identical (up to array order) for ascending and descending inputs."""
+    omega_asc = np.linspace(1.0, 5.0, 41)
+    eps1_t, eps2_t = _make_lorentz_truth(omega_asc)
+    psi, delta = forward_psi_delta_from_eps(eps1_t, eps2_t, 70.0)
+
+    res_asc = fit_bspline_epsilon(
+        psi, delta, 70.0, omega_asc,
+        n_internal_knots=15, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    res_desc = fit_bspline_epsilon(
+        psi[::-1], delta[::-1], 70.0, omega_asc[::-1],
+        n_internal_knots=15, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    # Both should report ascending omega
+    assert np.all(np.diff(res_asc.omega_eV) > 0)
+    assert np.all(np.diff(res_desc.omega_eV) > 0)
+    # The fit should recover the same eps regardless of input order.
+    np.testing.assert_allclose(
+        res_asc.eps1_fit, res_desc.eps1_fit, atol=2e-4,
+        err_msg="eps1 fit depends on input order",
+    )
+    np.testing.assert_allclose(
+        res_asc.eps2_fit, res_desc.eps2_fit, atol=2e-4,
+        err_msg="eps2 fit depends on input order",
+    )
+    np.testing.assert_allclose(
+        res_asc.psi_fit, res_desc.psi_fit, atol=1e-6,
+        err_msg="psi_fit depends on input order",
+    )
+    np.testing.assert_allclose(
+        res_asc.delta_fit, res_desc.delta_fit, atol=1e-6,
+        err_msg="delta_fit depends on input order",
+    )
+
+
+def test_fit_auto_sort_with_array_aoi():
+    """Per-wavelength AOI is reordered together with psi/delta."""
+    omega_asc = np.linspace(1.0, 5.0, 11)
+    eps1_t, eps2_t = _make_lorentz_truth(omega_asc)
+    psi, delta = forward_psi_delta_from_eps(eps1_t, eps2_t, 70.0)
+    # Per-point AOI varies (e.g., multi-angle scan)
+    aoi_arr_asc = np.linspace(60.0, 80.0, 11)
+    rng = np.random.default_rng(0)
+    aoi_arr_asc = aoi_arr_asc + rng.normal(0, 0.5, aoi_arr_asc.shape)
+
+    res_asc = fit_bspline_epsilon(
+        psi, delta, aoi_arr_asc, omega_asc,
+        n_internal_knots=4, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    # Now pass DESCENDING omega + matching descending AOI (real order is
+    # arbitrary; we test the function picks them up correctly).
+    desc = np.argsort(-omega_asc)
+    res_desc = fit_bspline_epsilon(
+        psi[desc], delta[desc], aoi_arr_asc[desc], omega_asc[desc],
+        n_internal_knots=4, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    # Both should converge and produce equivalent eps curves
+    assert res_asc.success and res_desc.success
+    np.testing.assert_allclose(res_asc.eps1_fit, res_desc.eps1_fit, atol=5e-3)
+    np.testing.assert_allclose(res_asc.eps2_fit, res_desc.eps2_fit, atol=5e-3)
+
+
+def test_fit_descending_omega_after_sort_still_recovers_truth():
+    """Even when wavelengths are the user's natural order (ascending),
+    fit-quality metrics are unaffected by the auto-sort."""
+    # Synthesize the user's data shape: ascending wavelength, i.e.,
+    # DESCENDING omega_eV. The synthetic Lorentz dielectric is fixed in
+    # omega space, so we generate psi/delta in ascending-omega order
+    # then permute to descending for the fitter.
+    omega_asc = np.linspace(1.0, 5.0, 51)
+    eps1_t, eps2_t = _make_lorentz_truth(omega_asc)
+    psi, delta = forward_psi_delta_from_eps(eps1_t, eps2_t, 70.0)
+    rng = np.random.default_rng(42)
+    psi_n = psi + rng.normal(0, 0.05, psi.shape)
+    delta_n = delta + rng.normal(0, 0.05, delta.shape)
+
+    desc = np.argsort(-omega_asc)  # -> descending omega
+    res = fit_bspline_epsilon(
+        psi_n[desc], delta_n[desc], 70.0, omega_asc[desc],
+        n_internal_knots=15, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    assert res.success
+    # Same RMSE as the ascending-input case would give
+    res_asc = fit_bspline_epsilon(
+        psi_n, delta_n, 70.0, omega_asc,
+        n_internal_knots=15, degree=3, eps_inf=1.0,
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=True,
+    )
+    assert res_asc.success
+    # Both RMSEs should be in the same ballpark (the fit model +
+    # noise is the same; only the data ordering differs)
+    np.testing.assert_allclose(res.rmse_psi, res_asc.rmse_psi, rtol=1e-3)
+    np.testing.assert_allclose(res.rmse_delta, res_asc.rmse_delta, rtol=1e-3)

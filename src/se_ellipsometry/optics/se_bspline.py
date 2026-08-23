@@ -414,7 +414,12 @@ def fit_bspline_epsilon(
     aoi : float or ndarray
         Angle of incidence in degrees.
     omega_eV : ndarray, shape (N,)
-        Photon energies in eV.
+        Photon energies in eV. May be in any order: the fit auto-sorts
+        all inputs (omega_eV, psi_meas, delta_meas, aoi) by ascending
+        omega_eV before constructing the B-spline basis. The returned
+        BSplineFitResult.omega_eV (and the aligned eps1_fit, eps2_fit,
+        psi_fit, delta_fit arrays) is always strictly ascending
+        regardless of the order in which you supplied omega_eV.
     n_internal_knots : int
         Number of internal B-spline knots (default 8).
     degree : int
@@ -448,6 +453,26 @@ def fit_bspline_epsilon(
             f"psi_meas ({psi_meas.shape}), delta_meas ({delta_meas.shape}), "
             f"omega_eV ({omega.shape}) must have the same shape"
         )
+
+    # Auto-sort by ascending omega_eV. Real SE data files are typically
+    # sorted by ascending wavelength (244 -> 1700 nm), so
+    # omega_eV = 1240 / wavelength is DESCENDING -- exactly the order
+    # that BSplineEpsilon rejects with "must be strictly increasing".
+    # Sorting all four arrays (omega + psi/delta/aoi) once at the entry
+    # point lets the standard fit pipeline accept data in either order.
+    # The result is reported on the ascending grid. Stable merge-sort is
+    # a no-op on already-ascending inputs, so this is a free robustness
+    # fix for "natural" real-world data without changing the result for
+    # demo / test data that is already sorted.
+    order = np.argsort(omega, kind="mergesort")
+    omega = omega[order]
+    psi_meas = psi_meas[order]
+    delta_meas = delta_meas[order]
+    aoi_in = np.asarray(aoi, dtype=float)
+    if aoi_in.ndim == 0:
+        aoi = float(aoi_in)
+    else:
+        aoi = aoi_in[order]
 
     spline = BSplineEpsilon(
         omega,
