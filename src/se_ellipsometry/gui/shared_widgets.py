@@ -594,44 +594,102 @@ def export_substrate_oscillators_csv(layer: Layer, path: str | Path) -> int:
     return write_oscillators_csv(dicts, path)
 
 
-def export_substrate_nke_csv(
+def export_substrate_nk(
     layer: Layer,
     wavelength_nm: np.ndarray,
     path: str | Path,
+    *,
+    material_name: str | None = None,
+    include_eps: bool = False,
 ) -> int:
-    """Write n(λ), k(λ), ε₁(λ), ε₂(λ) for the substrate layer on the
-    given wavelength grid.
+    """Write the substrate's optical constants as a standard nk file.
 
-    The CSV columns are: `wavelength_nm, omega_eV, eps1, eps2, n, k`.
+    Format (matches the de-facto SE convention used by refractiveindex.info,
+    Woollam WVASE, Horiba, CompleteEASE, etc.):
 
-    Used after Apply-to-substrate to capture the substrate's optical
-    response on a chosen grid (typically the loaded measurement grid,
-    possibly post-trim) for later plotting / sharing / archiving.
+        # Material: <name>             (only if material_name is provided)
+        # Source: se-ellipsometry substrate fit
+        # Generated: <UTC ISO timestamp>
+        # Wavelength unit: nm
+        wavelength_nm,n,k[,eps1,eps2]
+        <rows, sorted by ascending wavelength>
 
-    Returns the number of rows written.
+    Default 3 columns (`wavelength_nm, n, k`). Pass `include_eps=True`
+    to append `eps1, eps2` columns after n/k (5-column variant kept
+    for power users / parity with the B-spline / eps-fit dialog CSV
+    exports).
+
+    Wavelength is sorted ascending before writing because that's the
+    industry convention; downstream tools (refractiveindex.info
+    loaders, plotting scripts) typically assume this order.
+
+    Parameters
+    ----------
+    layer : Layer
+        Substrate layer (with dispersion_models populated).
+    wavelength_nm : ndarray
+        Wavelength grid (nm). Can be in any order; will be sorted.
+    path : path-like
+        Destination CSV. Recommended extension is `.nk` but any
+        text-file suffix works (we just write plain CSV).
+    material_name : str, optional
+        If given, written as `# Material: <name>` header comment.
+    include_eps : bool
+        Append `eps1, eps2` columns after `n, k`.
+
+    Returns
+    -------
+    n_rows : int
+        Number of data rows written (excluding header comments).
     """
     from se_ellipsometry.optics.se_epsilon import layer_epsilon
 
     wl = np.asarray(wavelength_nm, dtype=float)
     if wl.ndim != 1 or wl.size == 0:
         raise ValueError("wavelength_nm must be a non-empty 1D array")
-    eps1, eps2, n_arr, k_arr = layer_epsilon(layer, wl)
-    omega = 1240.0 / wl
+
+    # Sort ascending by wavelength -- the industry-standard order.
+    order = np.argsort(wl, kind="mergesort")
+    wl_sorted = wl[order]
+    eps1, eps2, n_arr, k_arr = layer_epsilon(layer, wl_sorted)
+
     n_rows = 0
     with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["wavelength_nm", "omega_eV", "eps1", "eps2", "n", "k"])
-        for i in range(len(wl)):
-            w.writerow([
-                float(wl[i]),
-                float(omega[i]),
-                float(eps1[i]),
-                float(eps2[i]),
-                float(n_arr[i]),
-                float(k_arr[i]),
-            ])
+        # Header comments (industry convention; refractiveindex.info,
+        # Woollam, etc. all use '#'-prefixed metadata)
+        if material_name:
+            f.write(f"# Material: {material_name}\n")
+        f.write("# Source: se-ellipsometry substrate fit\n")
+        f.write("# Generated: " + _utc_now_iso() + "\n")
+        f.write("# Wavelength unit: nm\n")
+
+        # Column header
+        header = ["wavelength_nm", "n", "k"]
+        if include_eps:
+            header += ["eps1", "eps2"]
+        f.write(",".join(header) + "\n")
+
+        # Data rows
+        for i in range(len(wl_sorted)):
+            row = [
+                f"{float(wl_sorted[i]):.6f}",
+                f"{float(n_arr[i]):.6f}",
+                f"{float(k_arr[i]):.6f}",
+            ]
+            if include_eps:
+                row += [
+                    f"{float(eps1[i]):.6f}",
+                    f"{float(eps2[i]):.6f}",
+                ]
+            f.write(",".join(row) + "\n")
             n_rows += 1
     return n_rows
+
+
+def _utc_now_iso() -> str:
+    """ISO-8601 UTC timestamp for nk-file header comments."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # ---------------------------------------------------------------------------

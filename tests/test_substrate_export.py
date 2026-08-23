@@ -70,7 +70,7 @@ def test_shared_widgets_exports_substrate_helpers():
     """Both substrate-export helpers are exposed."""
     from se_ellipsometry.gui import shared_widgets as sw
     assert hasattr(sw, "export_substrate_oscillators_csv")
-    assert hasattr(sw, "export_substrate_nke_csv")
+    assert hasattr(sw, "export_substrate_nk")
 
 
 def test_fitter_tab_has_substrate_export_actions():
@@ -78,10 +78,13 @@ def test_fitter_tab_has_substrate_export_actions():
     import inspect
     from se_ellipsometry.gui.fitter_tab import FitterTab
     assert hasattr(FitterTab, "_action_export_substrate_oscillators")
-    assert hasattr(FitterTab, "_action_export_substrate_nke")
+    assert hasattr(FitterTab, "_action_export_substrate_nk")
     src = inspect.getsource(FitterTab)
     assert "Export substrate oscillators (CSV)" in src
-    assert "Export substrate n,k,ε curves (CSV)" in src
+    # The Tools button label is the standard-nk variant
+    assert "Export substrate nk (.nk)" in src
+    # The old "n,k,ε curves (CSV)" label is gone
+    assert "Export substrate n,k,ε curves (CSV)" not in src
 
 
 def test_eps_fit_dialog_has_export_nke_button():
@@ -181,49 +184,110 @@ def test_export_substrate_oscillators_rejects_empty_layer(tmp_path):
         export_substrate_oscillators_csv(sub, path)
 
 
-def test_export_substrate_nke_csv_columns_and_consistency(tmp_path):
-    """n/k/eps columns are correct and self-consistent (eps = (n+ik)^2)."""
-    from se_ellipsometry.gui.shared_widgets import export_substrate_nke_csv
+def test_export_substrate_nk_default_format(tmp_path):
+    """Default export: 3 columns `wavelength_nm, n, k` with `#` header comments."""
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
 
     sub = _build_substrate_with_lorentz(amp=6.0, br=0.5, en=3.0)
     wl = np.linspace(400.0, 800.0, 41)
-    path = tmp_path / "nke.csv"
-    n_rows = export_substrate_nke_csv(sub, wl, path)
+    path = tmp_path / "substrate.nk"
+    n_rows = export_substrate_nk(sub, wl, path, material_name="Si_test")
     assert n_rows == 41
 
-    with open(path) as f:
-        rows = list(csv.reader(f))
-    header, *body = rows
-    assert header == ["wavelength_nm", "omega_eV", "eps1", "eps2", "n", "k"]
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    # 4 header comment lines (Material, Source, Generated, Wavelength unit)
+    # + 1 column header + 41 data lines = 46 lines total
+    assert len(lines) == 4 + 1 + 41, f"unexpected line count: {len(lines)}"
+    # Header comments
+    assert lines[0].startswith("# Material: Si_test")
+    assert lines[1].startswith("# Source:")
+    assert lines[2].startswith("# Generated:")
+    assert lines[3].startswith("# Wavelength unit: nm")
+    # Column header (CSV, no leading '#')
+    assert lines[4] == "wavelength_nm,n,k"
+    # First data line: wavelength sorted ascending (input was ascending,
+    # so the first row is the smallest input wavelength)
+    assert float(lines[5].split(",")[0]) == pytest.approx(400.0, abs=1e-9)
+    # Last data line corresponds to the largest wavelength
+    assert float(lines[-1].split(",")[0]) == pytest.approx(800.0, abs=1e-9)
 
-    body_arr = np.array(body, dtype=float)
-    wl_b = body_arr[:, 0]
-    omega_b = body_arr[:, 1]
-    eps1_b = body_arr[:, 2]
-    eps2_b = body_arr[:, 3]
-    n_b = body_arr[:, 4]
-    k_b = body_arr[:, 5]
 
-    # wavelength column matches input
-    np.testing.assert_allclose(wl_b, wl, rtol=1e-12)
-    # omega = 1240 / wl
-    np.testing.assert_allclose(omega_b, 1240.0 / wl, rtol=1e-12)
-    # Self-consistency: eps1 = n^2 - k^2, eps2 = 2nk
-    np.testing.assert_allclose(eps1_b, n_b**2 - k_b**2, atol=1e-8)
-    np.testing.assert_allclose(eps2_b, 2 * n_b * k_b, atol=1e-8)
-    # eps2 >= 0 (passive medium)
+def test_export_substrate_nk_sorts_ascending(tmp_path):
+    """Input wavelength is sorted ascending before writing (industry convention)."""
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
+
+    sub = _build_substrate_with_lorentz()
+    # Descending input wavelength
+    wl_desc = np.linspace(800.0, 400.0, 41)
+    path = tmp_path / "out.nk"
+    export_substrate_nk(sub, wl_desc, path)
+
+    text = path.read_text(encoding="utf-8")
+    # Skip the column header (any non-'#' line that contains 'wavelength_nm')
+    lines = text.splitlines()
+    col_idx = next(
+        i for i, l in enumerate(lines)
+        if not l.startswith("#") and l.startswith("wavelength_nm")
+    )
+    data_lines = lines[col_idx + 1:]
+    wl_out = [float(line.split(",")[0]) for line in data_lines]
+    assert wl_out == sorted(wl_out), "output must be ascending wavelength"
+    assert wl_out[0] == pytest.approx(400.0, abs=1e-9)
+    assert wl_out[-1] == pytest.approx(800.0, abs=1e-9)
+
+
+def test_export_substrate_nk_self_consistency(tmp_path):
+    """With include_eps=True, the 5-column output satisfies eps = (n+ik)^2."""
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
+
+    sub = _build_substrate_with_lorentz(amp=6.0, br=0.5, en=3.0)
+    wl = np.linspace(400.0, 800.0, 41)
+    path = tmp_path / "nke.nk"
+    n_rows = export_substrate_nk(sub, wl, path, include_eps=True)
+    assert n_rows == 41
+
+    text = path.read_text(encoding="utf-8")
+    # find column header line
+    lines = text.splitlines()
+    col_line = next(l for l in lines if l.startswith("wavelength_nm"))
+    assert col_line == "wavelength_nm,n,k,eps1,eps2"
+
+    data_lines = [l for l in lines if not l.startswith("#") and l != col_line]
+    body = np.array([list(map(float, l.split(","))) for l in data_lines])
+    n_b = body[:, 1]
+    k_b = body[:, 2]
+    eps1_b = body[:, 3]
+    eps2_b = body[:, 4]
+    # eps1 = n^2 - k^2, eps2 = 2nk (within rounding from 6-decimal formatting)
+    np.testing.assert_allclose(eps1_b, n_b**2 - k_b**2, atol=1e-4)
+    np.testing.assert_allclose(eps2_b, 2 * n_b * k_b, atol=1e-4)
     assert np.all(eps2_b >= 0.0)
 
 
-def test_export_substrate_nke_rejects_bad_wavelength(tmp_path):
+def test_export_substrate_nk_rejects_bad_wavelength(tmp_path):
     """Empty or non-1D wavelength input raises ValueError."""
-    from se_ellipsometry.gui.shared_widgets import export_substrate_nke_csv
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
 
     sub = _build_substrate_with_lorentz()
     with pytest.raises(ValueError, match="1D"):
-        export_substrate_nke_csv(sub, np.array([]), tmp_path / "x.csv")
+        export_substrate_nk(sub, np.array([]), tmp_path / "x.nk")
     with pytest.raises(ValueError, match="1D"):
-        export_substrate_nke_csv(sub, np.array([[1.0, 2.0]]), tmp_path / "x.csv")
+        export_substrate_nk(sub, np.array([[1.0, 2.0]]), tmp_path / "x.nk")
+
+
+def test_export_substrate_nk_no_material_name(tmp_path):
+    """`material_name=None` -> no `# Material:` header comment."""
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
+
+    sub = _build_substrate_with_lorentz()
+    wl = np.linspace(500.0, 700.0, 11)
+    path = tmp_path / "anon.nk"
+    export_substrate_nk(sub, wl, path)
+    text = path.read_text(encoding="utf-8")
+    assert "Material:" not in text
+    assert text.startswith("# Source:"), \
+        "Source comment must still be present even without material name"
 
 
 def test_dispersion_models_to_dicts_skips_non_models():
@@ -324,36 +388,44 @@ def test_substrate_export_oscillators_aborts_if_empty(
 
 
 @pytest.mark.gui
-def test_substrate_export_nke_uses_loaded_wavelength_grid(
+def test_substrate_export_nk_uses_loaded_wavelength_grid(
     tk_root, tmp_path, monkeypatch,
 ):
-    """n/k/eps export uses the active measurement grid when available."""
+    """nk export uses the active measurement grid when available."""
     from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
 
     tab = FitterTab(tk_root)
-    # Substrate
     tab.layers[0] = _build_substrate_with_lorentz(amp=5.5, br=0.3, en=3.0)
-    # Pretend we have a 100-pt dataset on [400, 800] nm
     tab.wavelengths = np.linspace(400.0, 800.0, 100)
 
-    target = tmp_path / "sub_nke.csv"
+    target = tmp_path / "sub_nk.nk"
     monkeypatch.setattr(ft_mod.messagebox, "showinfo", lambda *a, **kw: None)
     monkeypatch.setattr(sw_mod, "pick_save_path", lambda *a, **kw: str(target))
 
-    tab._action_export_substrate_nke()
+    tab._action_export_substrate_nk()
 
     assert target.exists()
-    with open(target) as f:
-        rows = list(csv.reader(f))
-    # 1 header + 100 data rows
-    assert len(rows) == 1 + 100
-    assert rows[0] == ["wavelength_nm", "omega_eV", "eps1", "eps2", "n", "k"]
+    text = target.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    # Without material_name: 3 header comments + 1 column header + 100 data = 104
+    n_header = sum(1 for l in lines if l.startswith("#"))
+    assert n_header == 3
+    n_data = sum(
+        1 for l in lines
+        if not l.startswith("#") and not l.startswith("wavelength_nm")
+    )
+    assert n_data == 100
+    # Column header is exactly the standard 3-col form
+    col_line = next(
+        l for l in lines if not l.startswith("#") and l.startswith("wavelength_nm")
+    )
+    assert col_line == "wavelength_nm,n,k"
 
 
 @pytest.mark.gui
-def test_substrate_export_nke_uses_default_grid_when_no_data(
+def test_substrate_export_nk_uses_default_grid_when_no_data(
     tk_root, tmp_path, monkeypatch,
 ):
     """No data loaded -> fall back to the default 250-1700 nm / 200 pts grid."""
@@ -365,19 +437,23 @@ def test_substrate_export_nke_uses_default_grid_when_no_data(
     tab.layers[0] = _build_substrate_with_lorentz(amp=2.0, br=0.5, en=2.5)
     tab.wavelengths = None  # explicitly no data
 
-    target = tmp_path / "sub_nke.csv"
+    target = tmp_path / "sub_nk.nk"
     monkeypatch.setattr(ft_mod.messagebox, "showinfo", lambda *a, **kw: None)
     monkeypatch.setattr(sw_mod, "pick_save_path", lambda *a, **kw: str(target))
 
-    tab._action_export_substrate_nke()
+    tab._action_export_substrate_nk()
 
-    with open(target) as f:
-        rows = list(csv.reader(f))
-    assert len(rows) == 1 + 200  # default grid is 200 pts
+    text = target.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    n_data = sum(
+        1 for l in lines
+        if not l.startswith("#") and not l.startswith("wavelength_nm")
+    )
+    assert n_data == 200  # default grid is 200 pts
 
 
 @pytest.mark.gui
-def test_export_substrate_nke_aborts_if_empty(
+def test_export_substrate_nk_aborts_if_empty(
     tk_root, tmp_path, monkeypatch,
 ):
     """Empty substrate triggers a warning, not a file write."""
@@ -397,5 +473,39 @@ def test_export_substrate_nke_aborts_if_empty(
         lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not prompt")),
     )
 
-    tab._action_export_substrate_nke()
+    tab._action_export_substrate_nk()
     assert warned["called"]
+
+
+@pytest.mark.gui
+def test_export_substrate_nk_logs_psi_delta_reminder_when_not_fit(
+    tk_root, tmp_path, monkeypatch,
+):
+    """Without a layered Fit above the export, the log warns that the
+    values are ε-space (not Ψ/Δ-refined) -- Option A documentation."""
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from se_ellipsometry.gui import fitter_tab as ft_mod
+    from se_ellipsometry.gui import shared_widgets as sw_mod
+
+    tab = FitterTab(tk_root)
+    tab.layers[0] = _build_substrate_with_lorentz(amp=4.0, br=0.4, en=3.0)
+    tab.fit_result = None  # no layered Fit run yet
+
+    target = tmp_path / "sub.nk"
+    monkeypatch.setattr(ft_mod.messagebox, "showinfo", lambda *a, **kw: None)
+    monkeypatch.setattr(sw_mod, "pick_save_path", lambda *a, **kw: str(target))
+
+    # Capture log lines
+    logged = []
+    original_log = tab.log
+    tab.log = lambda msg: logged.append(msg)
+    try:
+        tab._action_export_substrate_nk()
+    finally:
+        tab.log = original_log
+
+    joined = "\n".join(logged)
+    assert "ε-space" in joined or "ε-space" in joined, \
+        "log should mention that values are ε-space (not Ψ/Δ-refined)"
+    assert "Fit" in joined and "Ψ" in joined, \
+        "log should advise the user to click Fit first for Ψ/Δ-refined"

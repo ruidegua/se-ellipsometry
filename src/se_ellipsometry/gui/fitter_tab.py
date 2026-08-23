@@ -233,8 +233,8 @@ class FitterTab:
         ).pack(fill="x", padx=2, pady=1)
         ttk.Button(
             tools_frame,
-            text="📤 Export substrate n,k,ε curves (CSV)",
-            command=self._action_export_substrate_nke,
+            text="📤 Export substrate nk (.nk)",
+            command=self._action_export_substrate_nk,
         ).pack(fill="x", padx=2, pady=1)
 
         # ---- 1 Data ----
@@ -1258,13 +1258,22 @@ class FitterTab:
             parent=self.frame,
         )
 
-    def _action_export_substrate_nke(self) -> None:
-        """Write the substrate's n(λ), k(λ), ε₁(λ), ε₂(λ) curves to CSV.
+    def _action_export_substrate_nk(self) -> None:
+        """Write the substrate's n(λ), k(λ) curves as a standard nk file.
 
-        Useful for archiving the substrate's optical response on the
-        loaded measurement grid (or a synthesized one), or for handing
-        the curves to another tool (matplotlib plotting, table for a
-        paper, Kramers-Kronig consistency check in a third-party tool).
+        Format matches the SE industry convention (refractiveindex.info,
+        Woollam WVASE, Horiba, etc.): `#`-prefixed header comments +
+        `wavelength_nm, n, k` columns on an ascending wavelength grid.
+
+        NB: The exported values reflect whatever is currently in
+        `tab.layers[0].dispersion_models`. After Apply-to-substrate
+        from the eps-fit / B-spline dialog, those values come from the
+        **ε-space** fit (minimising residuals in ε, not Ψ, Δ). For the
+        gold-standard Ψ/Δ-refined substrate, click **Fit** in the Fitter
+        tab FIRST (this runs the layered fit and refines every varied
+        substrate parameter against the measured Ψ, Δ), THEN export.
+        For bare-substrate data this is the difference between an
+        estimate and a publication-grade result.
 
         Wavelength grid selection:
           - If measurement data is loaded (and trimmed), use that grid
@@ -1273,7 +1282,7 @@ class FitterTab:
             spanning the typical SE range.
         """
         from se_ellipsometry.gui.shared_widgets import (
-            export_substrate_nke_csv,
+            export_substrate_nk,
             pick_save_path,
         )
 
@@ -1301,24 +1310,38 @@ class FitterTab:
             wl = np.linspace(250.0, 1700.0, 200)
             grid_desc = "default grid (250–1700 nm, 200 pts)"
         path = pick_save_path(
-            self.frame, default_name="substrate_nke.csv",
+            self.frame, default_name="substrate.nk",
         )
         if not path:
             return
         try:
-            n = export_substrate_nke_csv(sub, wl, path)
+            n = export_substrate_nk(sub, wl, path)
         except Exception as e:
             messagebox.showerror("Export failed", str(e), parent=self.frame)
-            self.log(f"  ✗ Export substrate n/k/ε failed: {e}")
+            self.log(f"  ✗ Export substrate nk failed: {e}")
             return
-        self.log(
-            f"  ✓ Substrate n/k/ε curves exported ({n} rows, {grid_desc}) "
-            f"-> {path}"
-        )
+        # Reminder that the substrate's params were NOT Ψ/Δ-refined unless
+        # the user already ran a layered Fit above. This is the "Option A"
+        # documentation: clear log, no silent behaviour change.
+        if not self.fit_result:
+            self.log(
+                f"  ℹ Substrate nk exported ({n} rows, {grid_desc}) "
+                f"-> {path}"
+            )
+            self.log(
+                "    NOTE: values are from the ε-space fit. For Ψ/Δ-refined "
+                "results, click Fit in the Fitter tab first, then re-export."
+            )
+        else:
+            self.log(
+                f"  ✓ Substrate nk exported ({n} rows, {grid_desc}) "
+                f"-> {path} (Ψ/Δ-refined: chi2_red={self.fit_result.get('chi2_red', float('nan')):.3e})"
+            )
         messagebox.showinfo(
             "Export complete",
             f"Wrote {n} rows to:\n{path}\n\n"
-            f"Grid: {grid_desc}",
+            f"Grid: {grid_desc}\n\n"
+            "Format: standard nk (# header + wavelength_nm,n,k).",
             parent=self.frame,
         )
 
