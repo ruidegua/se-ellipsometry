@@ -216,6 +216,27 @@ class FitterTab:
             command=self._action_bspline_inversion,
         ).pack(fill="x", padx=2, pady=1)
 
+        # ---- Substrate export ----
+        # After Apply-to-substrate (or any time the substrate carries a
+        # dispersion model), these write the substrate's oscillators and
+        # its n/k/eps curves to disk in a format the existing Import-
+        # oscillators workflow can re-load. Use case: archive a fitted
+        # substrate for a future session, or share with a different
+        # sample (import as the new sample's initial substrate guess).
+        ttk.Separator(tools_frame, orient="horizontal").pack(
+            fill="x", padx=2, pady=(4, 2),
+        )
+        ttk.Button(
+            tools_frame,
+            text="📤 Export substrate oscillators (CSV)",
+            command=self._action_export_substrate_oscillators,
+        ).pack(fill="x", padx=2, pady=1)
+        ttk.Button(
+            tools_frame,
+            text="📤 Export substrate n,k,ε curves (CSV)",
+            command=self._action_export_substrate_nke,
+        ).pack(fill="x", padx=2, pady=1)
+
         # ---- 1 Data ----
         data_frame = ttk.LabelFrame(left, text="1 Data", padding=4)
         data_frame.pack(fill="x", pady=2)
@@ -1183,6 +1204,123 @@ class FitterTab:
         from se_ellipsometry.gui.fitter_tools import show_bspline_dialog
 
         show_bspline_dialog(self)
+
+    def _action_export_substrate_oscillators(self) -> None:
+        """Write the substrate's dispersion models (oscillator params) to CSV.
+
+        Inverse of `_action_import_oscillators_csv`: lets the user archive
+        the current substrate (e.g., a Lorentz+TaucLorentz fit from a
+        previous B-spline + eps-fit chain) and reload it later in another
+        session or as a different sample's initial substrate guess.
+
+        Requires the substrate to actually carry dispersion models -- if it
+        is still the default Cauchy placeholder or empty, we abort with
+        a clear message.
+        """
+        from se_ellipsometry.gui.shared_widgets import (
+            export_substrate_oscillators_csv,
+            pick_save_path,
+        )
+
+        if not self.layers or not self.layers[0].is_substrate:
+            messagebox.showwarning(
+                "No substrate", "No substrate layer found.", parent=self.frame,
+            )
+            return
+        sub = self.layers[0]
+        if not sub.dispersion_models:
+            messagebox.showwarning(
+                "Empty substrate",
+                "Substrate has no dispersion models. Run Apply-to-substrate "
+                "from the Fit-analytic-ε or B-spline dialog first.",
+                parent=self.frame,
+            )
+            return
+        path = pick_save_path(
+            self.frame, default_name="substrate_oscillators.csv",
+        )
+        if not path:
+            return
+        try:
+            n = export_substrate_oscillators_csv(sub, path)
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e), parent=self.frame)
+            self.log(f"  ✗ Export substrate oscillators failed: {e}")
+            return
+        self.log(
+            f"  ✓ Substrate oscillators exported ({n} model(s)) -> {path}"
+        )
+        messagebox.showinfo(
+            "Export complete",
+            f"Wrote {n} oscillator(s) to:\n{path}\n\n"
+            "Re-import via the 'Import oscillators (CSV)' button in the "
+            "Model section.",
+            parent=self.frame,
+        )
+
+    def _action_export_substrate_nke(self) -> None:
+        """Write the substrate's n(λ), k(λ), ε₁(λ), ε₂(λ) curves to CSV.
+
+        Useful for archiving the substrate's optical response on the
+        loaded measurement grid (or a synthesized one), or for handing
+        the curves to another tool (matplotlib plotting, table for a
+        paper, Kramers-Kronig consistency check in a third-party tool).
+
+        Wavelength grid selection:
+          - If measurement data is loaded (and trimmed), use that grid
+            so the curves align with the measured Ψ, Δ.
+          - Otherwise synthesize a sensible default (250–1700 nm, 200 pts)
+            spanning the typical SE range.
+        """
+        from se_ellipsometry.gui.shared_widgets import (
+            export_substrate_nke_csv,
+            pick_save_path,
+        )
+
+        if not self.layers or not self.layers[0].is_substrate:
+            messagebox.showwarning(
+                "No substrate", "No substrate layer found.", parent=self.frame,
+            )
+            return
+        sub = self.layers[0]
+        if not sub.dispersion_models:
+            messagebox.showwarning(
+                "Empty substrate",
+                "Substrate has no dispersion models. Run Apply-to-substrate "
+                "from the Fit-analytic-ε or B-spline dialog first.",
+                parent=self.frame,
+            )
+            return
+        if self.wavelengths is not None and len(self.wavelengths) > 0:
+            wl = np.asarray(self.wavelengths, dtype=float)
+            grid_desc = (
+                f"loaded grid ({len(wl)} pts, "
+                f"λ∈[{wl.min():.1f}, {wl.max():.1f}] nm)"
+            )
+        else:
+            wl = np.linspace(250.0, 1700.0, 200)
+            grid_desc = "default grid (250–1700 nm, 200 pts)"
+        path = pick_save_path(
+            self.frame, default_name="substrate_nke.csv",
+        )
+        if not path:
+            return
+        try:
+            n = export_substrate_nke_csv(sub, wl, path)
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e), parent=self.frame)
+            self.log(f"  ✗ Export substrate n/k/ε failed: {e}")
+            return
+        self.log(
+            f"  ✓ Substrate n/k/ε curves exported ({n} rows, {grid_desc}) "
+            f"-> {path}"
+        )
+        messagebox.showinfo(
+            "Export complete",
+            f"Wrote {n} rows to:\n{path}\n\n"
+            f"Grid: {grid_desc}",
+            parent=self.frame,
+        )
 
     def _action_import_oscillators_csv(self) -> None:
         """Load oscillators from a CSV exported by the eps-fit dialog.

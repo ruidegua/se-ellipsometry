@@ -103,6 +103,55 @@ def write_oscillators_csv(
     return n_rows
 
 
+def dispersion_models_to_dicts(models) -> list[dict]:
+    """Convert a list of DispersionModel objects into the dict-list shape
+    that write_oscillators_csv() expects.
+
+    Inverse of `read_oscillators_csv()` + `import_oscillators_to_layer()`:
+    used to **export** a populated substrate (or any layer) back to a
+    portable CSV that the existing Import-oscillators workflow can load
+    in a future session.
+
+    The returned list has one dict per oscillator, each with:
+        - 'kind'   : str
+        - 'params' : {pname: float}
+        - 'vary'   : {pname: bool}
+        - 'bounds' : {pname: (lb, ub)}
+
+    `dispersion_models` may be any iterable; non-DispersionModel entries
+    are skipped with a warning.  Empty input -> empty list.
+
+    Parameters
+    ----------
+    models : iterable
+        Typically `layer.dispersion_models`. Each element must have
+        `.kind` (str) and `.param_dict` (dict[pname, refnx.Parameter]).
+
+    Returns
+    -------
+    list of dict, one per oscillator
+    """
+    from se_ellipsometry.core.layer import DispersionModel
+
+    out: list[dict] = []
+    for m in models:
+        if not isinstance(m, DispersionModel):
+            continue
+        params: dict[str, float] = {}
+        vary: dict[str, bool] = {}
+        bounds: dict[str, tuple[float, float]] = {}
+        for pname, p in m.param_dict.items():
+            params[pname] = float(p.value)
+            vary[pname] = bool(p.vary)
+            b = p.bounds
+            if hasattr(b, "lb") and hasattr(b, "ub"):
+                bounds[pname] = (float(b.lb), float(b.ub))
+            else:
+                bounds[pname] = (float(b[0]), float(b[1]))
+        out.append({"kind": m.kind, "params": params, "vary": vary, "bounds": bounds})
+    return out
+
+
 def _coerce_bool(s: str) -> bool:
     return str(s).strip().lower() in ("true", "1", "yes", "y", "t")
 
@@ -193,4 +242,5 @@ __all__ = [
     "CSV_HEADER",
     "write_oscillators_csv",
     "read_oscillators_csv",
+    "dispersion_models_to_dicts",
 ]

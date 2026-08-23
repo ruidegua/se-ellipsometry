@@ -1164,6 +1164,75 @@ def show_fit_epsilon_dialog(tab) -> None:
     ttk.Button(btns, text="Clear all", command=clear_all_oscillators).pack(
         side="left", padx=4,
     )
+
+    def _do_export_nke_csv_local() -> None:
+        """Export the CURRENT fit model output as n/k/eps on the loaded wl grid.
+
+        Writes wavelength_nm, omega_eV, eps1_fit, eps2_fit, n_fit, k_fit.
+        Columns match the B-spline dialog's CSV export so the two
+        outputs are interchangeable downstream.
+        """
+        try:
+            import csv as _csv
+            from se_ellipsometry.optics.se_epsilon import (
+                _normalize_kind, eps1_formula, eps2_formula,
+            )
+            models = _read_models_from_rows_local()
+            if not models:
+                messagebox.showinfo(
+                    "No oscillators", "Add at least one oscillator first.",
+                    parent=win,
+                )
+                return
+            path = filedialog.asksaveasfilename(
+                parent=win,
+                title="Export fit n, k, ε to CSV",
+                defaultextension=".csv",
+                initialfile="eps_fit_nke.csv",
+                filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+            )
+            if not path:
+                return
+            # Evaluate each oscillator + sum on the loaded wl grid
+            eps1_total = np.zeros_like(energies)
+            eps2_total = np.zeros_like(energies)
+            for m in models:
+                flat = {p: pv["value"] for p, pv in m["params"].items()}
+                if not flat:
+                    continue
+                eps1_total = eps1_total + eps1_formula(m["kind"], flat, energies)
+                _, e2_comp = eps2_formula(m["kind"], flat, energies)
+                eps2_total = eps2_total + e2_comp
+            # n, k from eps (principal branch)
+            eps_complex = eps1_total + 1j * np.maximum(eps2_total, 0.0)
+            n_arr = np.sqrt(0.5 * (np.abs(eps_complex) + eps1_total))
+            k_arr = np.sqrt(0.5 * (np.abs(eps_complex) - eps1_total))
+            omega_arr = energies  # already in eV
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = _csv.writer(f)
+                w.writerow(["wavelength_nm", "omega_eV", "eps1", "eps2", "n", "k"])
+                for i in range(len(wl)):
+                    w.writerow([
+                        float(wl[i]),
+                        float(omega_arr[i]),
+                        float(eps1_total[i]),
+                        float(eps2_total[i]),
+                        float(n_arr[i]),
+                        float(k_arr[i]),
+                    ])
+            tab.log(f"  ✓ eps-fit n/k/ε curves -> {path} ({len(wl)} rows)")
+            messagebox.showinfo(
+                "Export complete",
+                f"Wrote {len(wl)} rows to:\n{path}",
+                parent=win,
+            )
+        except Exception as e:
+            messagebox.showerror("Export failed", str(e), parent=win)
+            tab.log(f"  ✗ eps-fit n/k/ε export failed: {e}")
+
+    ttk.Button(btns, text="Export n,k,ε (CSV)", command=_do_export_nke_csv_local).pack(
+        side="left", padx=4,
+    )
     ttk.Button(btns, text="Close", command=win.destroy).pack(side="right", padx=4)
     # Keep a ref so tests can poke the dialog
     win._res_text = res_text

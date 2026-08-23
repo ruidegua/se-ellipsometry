@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable
+import csv
 from pathlib import Path
 from tkinter import filedialog, ttk
+
+import numpy as np
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
@@ -562,6 +565,73 @@ def import_oscillators_to_layer(layer: Layer, csv_path: str | Path) -> int:
         new_dms.append(dm)
     layer.dispersion_models = new_dms
     return len(new_dms)
+
+
+def export_substrate_oscillators_csv(layer: Layer, path: str | Path) -> int:
+    """Write a populated substrate layer's dispersion models to an
+    oscillator-importable CSV file (long format used by the rest of
+    the package).
+
+    Inverse of `import_oscillators_to_layer`. After Apply-to-substrate
+    has populated `layer.dispersion_models` (typically with one or
+    more Lorentz / TaucLorentz / Drude / ... models), the user can
+    call this to save the current state to disk and reload it via
+    Import oscillators (CSV) in a future session / different sample.
+
+    Returns the number of oscillators written.
+    """
+    from se_ellipsometry.io.csv_oscillators import (
+        dispersion_models_to_dicts,
+        write_oscillators_csv,
+    )
+
+    dicts = dispersion_models_to_dicts(layer.dispersion_models)
+    if not dicts:
+        raise ValueError(
+            "Substrate has no dispersion models to export. "
+            "Apply an oscillator fit first."
+        )
+    return write_oscillators_csv(dicts, path)
+
+
+def export_substrate_nke_csv(
+    layer: Layer,
+    wavelength_nm: np.ndarray,
+    path: str | Path,
+) -> int:
+    """Write n(λ), k(λ), ε₁(λ), ε₂(λ) for the substrate layer on the
+    given wavelength grid.
+
+    The CSV columns are: `wavelength_nm, omega_eV, eps1, eps2, n, k`.
+
+    Used after Apply-to-substrate to capture the substrate's optical
+    response on a chosen grid (typically the loaded measurement grid,
+    possibly post-trim) for later plotting / sharing / archiving.
+
+    Returns the number of rows written.
+    """
+    from se_ellipsometry.optics.se_epsilon import layer_epsilon
+
+    wl = np.asarray(wavelength_nm, dtype=float)
+    if wl.ndim != 1 or wl.size == 0:
+        raise ValueError("wavelength_nm must be a non-empty 1D array")
+    eps1, eps2, n_arr, k_arr = layer_epsilon(layer, wl)
+    omega = 1240.0 / wl
+    n_rows = 0
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["wavelength_nm", "omega_eV", "eps1", "eps2", "n", "k"])
+        for i in range(len(wl)):
+            w.writerow([
+                float(wl[i]),
+                float(omega[i]),
+                float(eps1[i]),
+                float(eps2[i]),
+                float(n_arr[i]),
+                float(k_arr[i]),
+            ])
+            n_rows += 1
+    return n_rows
 
 
 # ---------------------------------------------------------------------------
