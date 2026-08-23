@@ -164,6 +164,96 @@ def read_osi_csv(path: str | Path):
     return out
 
 
+def _read_nk_robust(
+    path: str | Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Read an n/k data file, accepting both legacy and current formats.
+
+    The legacy (pre-c258de3) format was:
+        # Source: ...
+        # Generated: ...
+        # Wavelength unit: nm
+        wavelength_nm,n,k                <-- un-prefixed column header
+        <data in nm, n, k>
+    refellips.RI couldn't load this: ``np.loadtxt(skiprows=1)`` skips the
+    first '#'-line, then tries to parse 'wavelength_nm,n,k' as data and
+    crashes with 'could not convert string to float'.
+
+    The current (post-c258de3) format is:
+        # ...comments...
+        # Wavelength unit: um
+        # wavelength_um,n,k                <-- '#'-prefixed
+        <data in um, n, k>
+    refellips.RI loads this directly because np.loadtxt auto-skips
+    '#'-prefixed lines.
+
+    This loader detects and handles both, so the GUI's
+    ``Layer(source='csv')`` path works for files saved by any version of
+    the package. The result is always wavelength_um, n, k on an
+    ascending grid (refellips.RI uses ``np.interp(wav, self._wav, ...)``
+    which silently breaks for descending wavelengths).
+
+    Detection rules:
+      - Skip '#'-comment lines (current-format metadata).
+      - Skip any line whose first column can't be parsed as a float
+        (legacy un-prefixed column header, blank lines).
+      - Wavelength unit: heuristic on the parsed values -- SE-range
+        nm values are 100-3000; um values are 0.1-10. Threshold at
+        50 nm is unambiguous across the SE spectrum.
+      - 2-column files (no k) are loaded with k=0.
+
+    Parameters
+    ----------
+    path : path-like
+
+    Returns
+    -------
+    wavelength_um, n, k : tuple of ndarray, all shape (N,)
+        Ascending wavelength in micrometres, refractive index, and
+        extinction coefficient. K is zero where the file had no k column.
+
+    Raises
+    ------
+    ValueError
+        If no usable data rows are found.
+    """
+    path = Path(path)
+    raw_rows: list[list[float]] = []
+    with path.open("r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            # Skip the column-header line (un-prefixed text line).
+            parts = s.split(",")
+            try:
+                floats = [float(p) for p in parts]
+            except ValueError:
+                continue
+            if len(floats) not in (2, 3):
+                continue
+            raw_rows.append(floats)
+    if not raw_rows:
+        raise ValueError(f"No usable data rows in {path}")
+
+    arr = np.array(raw_rows, dtype=float)
+    w_raw = arr[:, 0]
+    n_arr = arr[:, 1]
+    k_arr = arr[:, 2] if arr.shape[1] == 3 else np.zeros_like(n_arr)
+
+    # Detect nm vs um. SE nm values are 100-3000; um values are <10.
+    # 50 nm is well below the UV cutoff and well above the longest
+    # practical um wavelength.
+    if np.nanmax(w_raw) > 50.0:
+        w_um = w_raw / 1000.0
+    else:
+        w_um = w_raw.copy()
+
+    # Sort ascending so refellips.RI's np.interp works.
+    order = np.argsort(w_um, kind="mergesort")
+    return w_um[order], n_arr[order], k_arr[order]
+
+
 def write_se_csv(
     path: str | Path,
     wavelength_nm: np.ndarray,
@@ -241,7 +331,13 @@ def export_dat(
             f.write(f"{wl[i]:.6f} {aoi[i]:.4f} {psi[i]:.6f} {delta[i]:.6f}\n")
 
 
-__all__ = ["export_dat", "read_se_csv", "write_se_csv"]
+__all__ = [
+    "export_dat",
+    "read_se_csv",
+    "write_se_csv",
+    "read_osi_csv",
+    "_read_nk_robust",
+]
 
 
 # ---------------------------------------------------------------------------

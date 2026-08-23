@@ -252,7 +252,17 @@ class Layer:
         if self.source == "csv":
             if not self.csv_path:
                 raise ValueError(f"[{self.name}] no CSV file selected")
-            return RI(self.csv_path)
+            # Use a robust loader that handles both current
+            # (micrometres + #-prefixed header) and legacy
+            # (nanometres + un-prefixed column header) nk formats.
+            # The legacy format would otherwise crash refellips.RI's
+            # `np.loadtxt(skiprows=1)` with 'could not convert string to
+            # float'. We also always sort ascending so refellips.RI's
+            # `np.interp(wav, self._wav, ...)` doesn't silently produce
+            # garbage on a descending nk file.
+            from se_ellipsometry.io.csv_io import _read_nk_robust
+            w_um, n_arr, k_arr = _read_nk_robust(self.csv_path)
+            return RI([w_um, n_arr, k_arr])
         if self.source == "csv_osi":
             # Oscillator-parameter CSV -> DispersionModel list -> ScattererSE.
             # Cache the loaded models into self.dispersion_models so the
