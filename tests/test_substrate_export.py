@@ -550,3 +550,134 @@ def test_export_substrate_nk_logs_psi_delta_reminder_when_not_fit(
         "log should mention that values are ε-space (not Ψ/Δ-refined)"
     assert "Fit" in joined and "Ψ" in joined, \
         "log should advise the user to click Fit first for Ψ/Δ-refined"
+
+
+@pytest.mark.gui
+def test_fitter_tab_fit_warns_on_db_range_mismatch(
+    tk_root, tmp_path, monkeypatch,
+):
+    """When a db-source layer is outside the loaded measurement range,
+    _on_fit must surface a warning -- NOT silently fall back to air."""
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from se_ellipsometry.gui import fitter_tab as ft_mod
+
+    tab = FitterTab(tk_root)
+    # Substrate = db source: Si / Aspnes covers 206.6 - 829 nm.
+    # Loading data at 400 - 1700 nm puts ~half the points out of range.
+    from se_ellipsometry.core.layer import Layer
+    sub_db = Layer(name="Si_Aspnes", source="db")
+    sub_db.is_substrate = True
+    sub_db.db_shelf = "main"
+    sub_db.db_book = "Si"
+    sub_db.db_page = "Aspnes"
+    tab.layers[0] = sub_db
+    # Synthesize "loaded" data
+    tab.wavelengths = np.linspace(400.0, 1700.0, 50)
+    tab.aois = np.full_like(tab.wavelengths, 70.0)
+    tab.psi_meas = np.zeros_like(tab.wavelengths)
+    tab.delta_meas = np.zeros_like(tab.wavelengths)
+
+    # The user must be asked. If they click Cancel, the fit must abort.
+    asked = {"called": False, "cancelled": True}
+    def fake_askokcancel(title, msg, **kw):
+        asked["called"] = True
+        return not asked["cancelled"]
+    monkeypatch.setattr(ft_mod.messagebox, "askokcancel", fake_askokcancel)
+
+    # Mock the actual `fit` call so it doesn't try to run a real LM.
+    from se_ellipsometry.gui import fitter_tab as ft_mod_full
+    monkeypatch.setattr(
+        ft_mod_full, "fit",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("fit() should not have been called after Cancel")
+        ),
+    )
+
+    tab._on_fit()
+    assert asked["called"], \
+        "Fit panel must ask the user before running with out-of-range DB"
+    # No error popup should have fired (we cancelled cleanly)
+    assert not tab.last_result, "Fit was cancelled, last_result must stay None"
+
+
+@pytest.mark.gui
+def test_fitter_tab_fit_proceeds_when_user_accepts_db_warning(
+    tk_root, tmp_path, monkeypatch,
+):
+    """When the user accepts the DB range warning, fit proceeds normally."""
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from se_ellipsometry.gui import fitter_tab as ft_mod
+
+    tab = FitterTab(tk_root)
+    from se_ellipsometry.core.layer import Layer
+    sub_db = Layer(name="Si_Aspnes", source="db")
+    sub_db.is_substrate = True
+    sub_db.db_shelf = "main"
+    sub_db.db_book = "Si"
+    sub_db.db_page = "Aspnes"
+    tab.layers[0] = sub_db
+    tab.wavelengths = np.linspace(400.0, 1700.0, 50)
+    tab.aois = np.full_like(tab.wavelengths, 70.0)
+    tab.psi_meas = np.zeros_like(tab.wavelengths)
+    tab.delta_meas = np.zeros_like(tab.wavelengths)
+
+    asked = {"called": False}
+    monkeypatch.setattr(
+        ft_mod.messagebox, "askokcancel",
+        lambda title, msg, **kw: (asked.__setitem__("called", True) or True),
+    )
+
+    # Don't actually run the fit -- just patch `fit` to record that it
+    # was called and return a sentinel.
+    from types import SimpleNamespace
+    sentinel = SimpleNamespace(
+        rmse_psi=0.0, rmse_delta=0.0, chi2_red=0.0, nfev=1, n_vary=1,
+        param_info=[],  # _sync_fitted_to_gui accesses result.param_info
+        param_err=[],  # update_results_table accesses result.param_err
+    )
+    from se_ellipsometry.gui import fitter_tab as ft_mod_full
+    monkeypatch.setattr(ft_mod_full, "fit", lambda *a, **kw: sentinel)
+    monkeypatch.setattr(
+        ft_mod.messagebox, "showerror", lambda *a, **kw: None,
+    )
+
+    tab._on_fit()
+    assert asked["called"], "Fit panel must consult the user on DB range"
+    assert tab.last_result is sentinel, \
+        "Fit must be called when user accepts the DB warning"
+
+
+@pytest.mark.gui
+def test_fitter_tab_fit_skips_db_check_when_all_layers_in_range(
+    tk_root, tmp_path, monkeypatch,
+):
+    """No DB layer / all DB layers in range -> no warning popup."""
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+    from se_ellipsometry.gui import fitter_tab as ft_mod
+
+    tab = FitterTab(tk_root)
+    # Use a model source substrate (no DB involved) -- no warning needed.
+    tab.layers[0] = _build_substrate_with_lorentz(amp=5.0, br=0.4, en=3.0)
+    tab.wavelengths = np.linspace(400.0, 800.0, 50)
+    tab.aois = np.full_like(tab.wavelengths, 70.0)
+    tab.psi_meas = np.zeros_like(tab.wavelengths)
+    tab.delta_meas = np.zeros_like(tab.wavelengths)
+
+    asked = {"called": False}
+    monkeypatch.setattr(
+        ft_mod.messagebox, "askokcancel",
+        lambda *a, **kw: (asked.__setitem__("called", True) or True),
+    )
+    from types import SimpleNamespace
+    sentinel = SimpleNamespace(
+        rmse_psi=0.0, rmse_delta=0.0, chi2_red=0.0, nfev=1, n_vary=1,
+        param_info=[],  # _sync_fitted_to_gui accesses result.param_info
+        param_err=[],  # update_results_table accesses result.param_err
+    )
+    from se_ellipsometry.gui import fitter_tab as ft_mod_full
+    monkeypatch.setattr(ft_mod_full, "fit", lambda *a, **kw: sentinel)
+
+    tab._on_fit()
+    assert not asked["called"], \
+        "DB range warning must NOT fire when no DB layer is in the model"
+    assert tab.last_result is sentinel

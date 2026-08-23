@@ -760,6 +760,33 @@ class FitterTab:
         except ValueError as e:
             messagebox.showerror("Error", str(e))
             return
+
+        # Defense-in-depth: pre-check DB-backed layers against the loaded
+        # wavelength range. Generate panel already does this; Fit panel
+        # used to skip it, leaving the user with a silently-broken fit
+        # (DBRIAdapter falls back to n=1, k=0 outside the DB range with
+        # only a one-shot UserWarning that most users never see).
+        try:
+            from se_ellipsometry.optics.db_warnings import check_db_ranges
+            db_warnings = check_db_ranges(self.layers, self.wavelengths)
+        except Exception:
+            db_warnings = []
+        if db_warnings:
+            msg = "\n\n".join(db_warnings) + (
+                "\n\n这些点会被 fallback 成 air (n=1, k=0) — 拟合结果会偏送。"
+                "\n建议：裁剪 measurement 到 DB 覆盖范围，或换 DB page。"
+            )
+            proceed = messagebox.askokcancel(
+                "DB range warning", msg, parent=self.frame,
+            )
+            if not proceed:
+                self.log("  ⊘ Fit aborted: DB range mismatch.")
+                return
+            self.log(
+                f"  ⚠ Proceeding with DB range fallback "
+                f"({len(db_warnings)} layer(s) partly out of range)"
+            )
+
         n_starts = max(1, int(self._n_starts_var.get()))
         self.log(f"→ Fitting (n_starts={n_starts}, fast={self._use_fast_var.get()}) ...")
         self.frame.update()
@@ -794,6 +821,29 @@ class FitterTab:
         except ValueError as e:
             messagebox.showerror("Error", str(e))
             return
+
+        # Same DB range guard as _on_fit (see comment there).
+        try:
+            from se_ellipsometry.optics.db_warnings import check_db_ranges
+            db_warnings = check_db_ranges(self.layers, self.wavelengths)
+        except Exception:
+            db_warnings = []
+        if db_warnings:
+            msg = "\n\n".join(db_warnings) + (
+                "\n\n这些点会被 fallback 成 air (n=1, k=0) — 拟合结果会偏送。"
+                "\n建议：裁剪 measurement 到 DB 覆盖范围，或换 DB page。"
+            )
+            proceed = messagebox.askokcancel(
+                "DB range warning", msg, parent=self.frame,
+            )
+            if not proceed:
+                self.log("  ⊘ Fit(DE) aborted: DB range mismatch.")
+                return
+            self.log(
+                f"  ⚠ Proceeding with DB range fallback "
+                f"({len(db_warnings)} layer(s) partly out of range)"
+            )
+
         self.log("→ Fitting (DE) ...")
         self.frame.update()
         try:
