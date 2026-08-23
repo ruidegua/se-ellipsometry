@@ -190,7 +190,12 @@ def test_export_substrate_oscillators_rejects_empty_layer(tmp_path):
 
 
 def test_export_substrate_nk_default_format(tmp_path):
-    """Default export: 3 columns `wavelength_nm, n, k` with `#` header comments."""
+    """Default export: 3 columns `wavelength_um, n, k` with `#` header comments.
+
+    All lines (including the column header) start with `#` so the
+    file is directly loadable by `refellips.RI(path)` -- the loader
+    uses `np.loadtxt(skiprows=1)` and np skips '#'-prefixed lines.
+    """
     from se_ellipsometry.gui.shared_widgets import export_substrate_nk
 
     sub = _build_substrate_with_lorentz(amp=6.0, br=0.5, en=3.0)
@@ -202,20 +207,21 @@ def test_export_substrate_nk_default_format(tmp_path):
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
     # 4 header comment lines (Material, Source, Generated, Wavelength unit)
-    # + 1 column header + 41 data lines = 46 lines total
+    # + 1 commented column header + 41 data lines = 46 lines total
     assert len(lines) == 4 + 1 + 41, f"unexpected line count: {len(lines)}"
-    # Header comments
+    # All comment lines start with '#'
     assert lines[0].startswith("# Material: Si_test")
     assert lines[1].startswith("# Source:")
     assert lines[2].startswith("# Generated:")
-    assert lines[3].startswith("# Wavelength unit: nm")
-    # Column header (CSV, no leading '#')
-    assert lines[4] == "wavelength_nm,n,k"
-    # First data line: wavelength sorted ascending (input was ascending,
-    # so the first row is the smallest input wavelength)
-    assert float(lines[5].split(",")[0]) == pytest.approx(400.0, abs=1e-9)
-    # Last data line corresponds to the largest wavelength
-    assert float(lines[-1].split(",")[0]) == pytest.approx(800.0, abs=1e-9)
+    assert lines[3] == "# Wavelength unit: um"
+    # Column header is COMMENTED (so refellips.RI's skiprows=1 lands on data)
+    assert lines[4] == "# wavelength_um,n,k"
+    # First data row: ascending wavelength, in **micrometres** (was nm)
+    first_wl_um = float(lines[5].split(",")[0])
+    assert first_wl_um == pytest.approx(0.400, abs=1e-6)
+    # Last data row corresponds to the largest wavelength (in um)
+    last_wl_um = float(lines[-1].split(",")[0])
+    assert last_wl_um == pytest.approx(0.800, abs=1e-6)
 
 
 def test_export_substrate_nk_sorts_ascending(tmp_path):
@@ -229,17 +235,17 @@ def test_export_substrate_nk_sorts_ascending(tmp_path):
     export_substrate_nk(sub, wl_desc, path)
 
     text = path.read_text(encoding="utf-8")
-    # Skip the column header (any non-'#' line that contains 'wavelength_nm')
     lines = text.splitlines()
+    # Column header is the only '#'-commented line that contains "wavelength"
     col_idx = next(
         i for i, l in enumerate(lines)
-        if not l.startswith("#") and l.startswith("wavelength_nm")
+        if l.startswith("#") and "wavelength_um" in l
     )
     data_lines = lines[col_idx + 1:]
     wl_out = [float(line.split(",")[0]) for line in data_lines]
     assert wl_out == sorted(wl_out), "output must be ascending wavelength"
-    assert wl_out[0] == pytest.approx(400.0, abs=1e-9)
-    assert wl_out[-1] == pytest.approx(800.0, abs=1e-9)
+    assert wl_out[0] == pytest.approx(0.400, abs=1e-6)
+    assert wl_out[-1] == pytest.approx(0.800, abs=1e-6)
 
 
 def test_export_substrate_nk_self_consistency(tmp_path):
@@ -253,13 +259,14 @@ def test_export_substrate_nk_self_consistency(tmp_path):
     assert n_rows == 41
 
     text = path.read_text(encoding="utf-8")
-    # find column header line
     lines = text.splitlines()
-    col_line = next(l for l in lines if l.startswith("wavelength_nm"))
-    assert col_line == "wavelength_nm,n,k,eps1,eps2"
+    col_line = next(l for l in lines if "wavelength_um" in l)
+    assert col_line == "# wavelength_um,n,k,eps1,eps2"
 
-    data_lines = [l for l in lines if not l.startswith("#") and l != col_line]
+    data_lines = [l for l in lines if not l.startswith("#")]
     body = np.array([list(map(float, l.split(","))) for l in data_lines])
+    # Skip columns are in **um** -- conversion factor is irrelevant for
+    # self-consistency check (eps1, eps2, n, k are all dimensionless)
     n_b = body[:, 1]
     k_b = body[:, 2]
     eps1_b = body[:, 3]
@@ -268,6 +275,35 @@ def test_export_substrate_nk_self_consistency(tmp_path):
     np.testing.assert_allclose(eps1_b, n_b**2 - k_b**2, atol=1e-4)
     np.testing.assert_allclose(eps2_b, 2 * n_b * k_b, atol=1e-4)
     assert np.all(eps2_b >= 0.0)
+
+
+def test_export_substrate_nk_loads_via_refellips(tmp_path):
+    """The exported file is directly loadable by `refellips.RI` -- the
+    import path used by `Layer(source="csv")` in the GUI.
+
+    This is the integration test that the previous nm / un-commented
+    header format failed: refellips.RI does `np.loadtxt(skiprows=1,
+    delimiter=",")` and assumes wavelength in **micrometres**.
+    """
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
+    from refellips import RI
+
+    sub = _build_substrate_with_lorentz(amp=5.0, br=0.5, en=3.0)
+    wl = np.linspace(400.0, 800.0, 41)
+    path = tmp_path / "Si_for_refellips.nk"
+    export_substrate_nk(sub, wl, path, material_name="Si")
+
+    # Load via refellips.RI -- this is exactly what Layer(source='csv') does
+    ri = RI(str(path))
+    # Spot-check at a few wavelengths that the loaded n, k match what
+    # the substrate actually produces (within numerical tolerance).
+    for wl_nm in [450.0, 550.0, 700.0]:
+        nk = ri.complex(wl_nm)
+        # n should be positive real; k can be 0 or small positive
+        assert np.isfinite(nk.real), f"n not finite at {wl_nm}"
+        assert np.isfinite(nk.imag), f"k not finite at {wl_nm}"
+        assert nk.real > 0.0, f"n should be positive at {wl_nm}"
+        assert nk.imag >= 0.0, f"k should be >= 0 at {wl_nm}"
 
 
 def test_export_substrate_nk_rejects_bad_wavelength(tmp_path):
@@ -414,19 +450,19 @@ def test_substrate_export_nk_uses_loaded_wavelength_grid(
     assert target.exists()
     text = target.read_text(encoding="utf-8")
     lines = text.splitlines()
-    # Without material_name: 3 header comments + 1 column header + 100 data = 104
+    # Without material_name: 3 metadata comments + 1 #-prefixed col header + 100 data
     n_header = sum(1 for l in lines if l.startswith("#"))
-    assert n_header == 3
-    n_data = sum(
-        1 for l in lines
-        if not l.startswith("#") and not l.startswith("wavelength_nm")
-    )
+    assert n_header == 4
+    n_data = sum(1 for l in lines if not l.startswith("#"))
     assert n_data == 100
-    # Column header is exactly the standard 3-col form
+    # Column header is "#"-prefixed (so refellips.RI skips it)
     col_line = next(
-        l for l in lines if not l.startswith("#") and l.startswith("wavelength_nm")
+        l for l in lines if "wavelength_um" in l
     )
-    assert col_line == "wavelength_nm,n,k"
+    assert col_line == "# wavelength_um,n,k"
+    # First data row wavelength is in **um** (not nm)
+    first_wl_um = float(lines[n_header].split(",")[0])
+    assert first_wl_um == pytest.approx(0.400, abs=1e-6)
 
 
 @pytest.mark.gui

@@ -605,33 +605,46 @@ def export_substrate_nk(
     """Write the substrate's optical constants as a standard nk file.
 
     Format (matches the de-facto SE convention used by refractiveindex.info,
-    Woollam WVASE, Horiba, CompleteEASE, etc.):
+    refellips.RI, Woollam WVASE, Horiba, CompleteEASE, etc.):
 
         # Material: <name>             (only if material_name is provided)
         # Source: se-ellipsometry substrate fit
         # Generated: <UTC ISO timestamp>
-        # Wavelength unit: nm
-        wavelength_nm,n,k[,eps1,eps2]
+        # Wavelength unit: um
+        # wavelength_um,n,k[,eps1,eps2]
         <rows, sorted by ascending wavelength>
 
-    Default 3 columns (`wavelength_nm, n, k`). Pass `include_eps=True`
-    to append `eps1, eps2` columns after n/k (5-column variant kept
-    for power users / parity with the B-spline / eps-fit dialog CSV
-    exports).
+    **Wavelength is in micrometres (um)**, not nanometres. This matches
+    the convention used by refractiveindex.info and refellips.RI --
+    the file is directly loadable by `Layer(source="csv")` which calls
+    `refellips.RI(path)` under the hood:
 
-    Wavelength is sorted ascending before writing because that's the
-    industry convention; downstream tools (refractiveindex.info
-    loaders, plotting scripts) typically assume this order.
+        np.loadtxt(path, skiprows=1, delimiter=",")
+        _wav = vals[0] * 1000   # refellips converts um -> nm internally
+
+    The "#" prefix on every line (including the column header) is
+    deliberate: refellips.RI uses `np.loadtxt(skiprows=1)`, and numpy
+    silently skips any line that begins with "#". The header line
+    still has to be a comment so the data rows start on what
+    loadtxt considers row 0.
+
+    Default 3 columns (`wavelength_um, n, k`). Pass `include_eps=True`
+    to append `eps1, eps2` columns after n/k (5-column variant kept
+    for plotting / parity with the B-spline / eps-fit dialog CSV
+    exports). refellips.RI ignores extra columns beyond the third, so
+    `include_eps=True` is still loadable.
 
     Parameters
     ----------
     layer : Layer
         Substrate layer (with dispersion_models populated).
     wavelength_nm : ndarray
-        Wavelength grid (nm). Can be in any order; will be sorted.
+        Wavelength grid in **nanometres** (the convention used
+        throughout se-ellipsometry). Will be converted to um before
+        writing. Can be in any order; will be sorted ascending.
     path : path-like
         Destination CSV. Recommended extension is `.nk` but any
-        text-file suffix works (we just write plain CSV).
+        text-file suffix works (we just write plain text).
     material_name : str, optional
         If given, written as `# Material: <name>` header comment.
     include_eps : bool
@@ -648,31 +661,34 @@ def export_substrate_nk(
     if wl.ndim != 1 or wl.size == 0:
         raise ValueError("wavelength_nm must be a non-empty 1D array")
 
-    # Sort ascending by wavelength -- the industry-standard order.
+    # Sort ascending by wavelength (industry-standard order) and
+    # convert nm -> um (the file format expected by refellips.RI).
     order = np.argsort(wl, kind="mergesort")
-    wl_sorted = wl[order]
-    eps1, eps2, n_arr, k_arr = layer_epsilon(layer, wl_sorted)
+    wl_sorted_nm = wl[order]
+    wl_sorted_um = wl_sorted_nm / 1000.0
+    eps1, eps2, n_arr, k_arr = layer_epsilon(layer, wl_sorted_nm)
 
     n_rows = 0
     with open(path, "w", newline="", encoding="utf-8") as f:
-        # Header comments (industry convention; refractiveindex.info,
-        # Woollam, etc. all use '#'-prefixed metadata)
+        # Every line starts with "#" so refellips.RI's
+        # `np.loadtxt(skiprows=1)` correctly skips the header rows and
+        # lands on data.
         if material_name:
             f.write(f"# Material: {material_name}\n")
         f.write("# Source: se-ellipsometry substrate fit\n")
         f.write("# Generated: " + _utc_now_iso() + "\n")
-        f.write("# Wavelength unit: nm\n")
+        f.write("# Wavelength unit: um\n")
 
-        # Column header
-        header = ["wavelength_nm", "n", "k"]
+        # Column header (commented so refellips skips it)
+        header = ["wavelength_um", "n", "k"]
         if include_eps:
             header += ["eps1", "eps2"]
-        f.write(",".join(header) + "\n")
+        f.write("# " + ",".join(header) + "\n")
 
         # Data rows
-        for i in range(len(wl_sorted)):
+        for i in range(len(wl_sorted_um)):
             row = [
-                f"{float(wl_sorted[i]):.6f}",
+                f"{float(wl_sorted_um[i]):.6f}",
                 f"{float(n_arr[i]):.6f}",
                 f"{float(k_arr[i]):.6f}",
             ]
