@@ -521,6 +521,7 @@ class FitterTab:
             build_source_settings(
                 source_frame, layer, idx,
                 db_tree_provider=lambda: self._get_db_tree(),
+                on_csv_osi_path_changed=self._on_csv_osi_path_changed,
             )
 
             if layer.source in ("model", "csv_osi"):
@@ -663,6 +664,17 @@ class FitterTab:
                         f"cleared {len(layer.dispersion_models)} model(s)"
                     )
                 layer.dispersion_models = []
+                # If a path is already set (e.g. loaded from a YAML stack,
+                # or carried over from a previous config), populate
+                # immediately so the user sees the imported oscillators
+                # as cards rather than waiting until the next Fit.
+                # _on_csv_osi_path_changed handles empty / invalid paths
+                # gracefully -- in the empty-path case it just clears and
+                # falls through to the default render below.
+                if layer.csv_osi_path:
+                    self._on_csv_osi_path_changed(layer)
+                    self.update_plot()
+                    return
             else:
                 # csv / db: no DispersionModel needed; clear to avoid varying leak
                 if layer.dispersion_models:
@@ -673,6 +685,66 @@ class FitterTab:
                 layer.dispersion_models = []
             self._render_layer_widgets()
             self.update_plot()
+
+    def _on_csv_osi_path_changed(self, layer: Layer) -> None:
+        """Reload oscillators from ``layer.csv_osi_path`` and re-render cards.
+
+        Wired into the ``csv_osi`` path Entry via
+        ``build_source_settings(on_csv_osi_path_changed=...)``. Called
+        whenever the user picks a new file via Browse or commits a
+        typed path via FocusOut, AND from ``_on_source_change`` when the
+        user picks csv_osi on a layer whose path is already set (e.g.
+        loaded from a YAML stack).
+
+        Behavior
+        --------
+        * ``csv_osi_path`` empty  -> clear ``dispersion_models``, re-render.
+        * ``csv_osi_path`` valid  -> read oscillators via ``read_osi_csv``,
+                                     populate ``dispersion_models``, log
+                                     the count, re-render.
+        * ``csv_osi_path`` invalid (missing file / bad CSV) -> log the
+                                     failure, clear ``dispersion_models``,
+                                     re-render. We clear rather than
+                                     preserve stale cards so the user
+                                     sees a consistent "this path is
+                                     broken" empty state plus the log
+                                     message.
+
+        Always returns normally -- never raises. The caller does not
+        need a try/except around this method.
+        """
+        from se_ellipsometry.io.csv_io import read_osi_csv
+
+        path = layer.csv_osi_path
+        if not path:
+            layer.dispersion_models = []
+            self._render_layer_widgets()
+            return
+        try:
+            models = read_osi_csv(path)
+        except FileNotFoundError:
+            self.log(
+                f"✗ csv_osi path not found: {path}"
+            )
+            layer.dispersion_models = []
+            self._render_layer_widgets()
+            return
+        except Exception as e:
+            # Malformed CSV, wrong format, missing required columns, ...
+            # Log and show an empty-card state so the user knows the
+            # path didn't take.
+            self.log(
+                f"✗ Failed to load oscillators from {path}: "
+                f"{type(e).__name__}: {e}"
+            )
+            layer.dispersion_models = []
+            self._render_layer_widgets()
+            return
+        layer.dispersion_models = models
+        self.log(
+            f"✓ Loaded {len(models)} oscillator(s) from {path}"
+        )
+        self._render_layer_widgets()
 
     def _on_add_dispersion(self, layer_idx: int) -> None:
         if 0 <= layer_idx < len(self.layers):

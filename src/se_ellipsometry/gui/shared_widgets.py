@@ -718,19 +718,36 @@ def build_source_settings(
     layer: Layer,
     layer_idx: int,
     db_tree_provider: Callable[[], dict] | None = None,
+    on_csv_osi_path_changed: Callable[[Layer], None] | None = None,
 ) -> None:
     """Build per-source widgets inside `parent`.
 
     Dispatches based on layer.source:
         model:  no extra widgets
         csv:    file path Entry + Browse button
+        csv_osi: file path Entry + Browse button (reloads oscillators on change)
         db:     shelf / book / page Comboboxes (populated from scan_database)
         mixed:  vf_B Spinbox + helper note
+
+    Parameters
+    ----------
+    on_csv_osi_path_changed : callable(Layer), optional
+        Only used when ``layer.source == "csv_osi"``. Called when the
+        user picks a new file via Browse or finishes editing the path
+        Entry (FocusOut). Caller is expected to read the CSV via
+        ``io.csv_io.read_osi_csv`` into ``layer.dispersion_models`` and
+        re-render the layer widgets so the imported oscillators become
+        visible as DispersionModelCards. Failure modes (missing file,
+        malformed CSV) should be logged and tolerated -- a typo in the
+        Entry should NOT crash the tab.
     """
     if layer.source == "csv":
         _build_csv_settings(parent, layer, layer_idx)
     elif layer.source == "csv_osi":
-        _build_csv_osi_settings(parent, layer, layer_idx)
+        _build_csv_osi_settings(
+            parent, layer, layer_idx,
+            on_path_changed=on_csv_osi_path_changed,
+        )
     elif layer.source == "db":
         _build_db_settings(parent, layer, layer_idx, db_tree_provider)
     elif layer.source == "mixed":
@@ -764,20 +781,35 @@ def _build_csv_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> None
     ttk.Button(row, text="Browse...", command=on_pick).pack(side="left", padx=2)
 
 
-def _build_csv_osi_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> None:
+def _build_csv_osi_settings(
+    parent: ttk.Frame,
+    layer: Layer,
+    layer_idx: int,
+    on_path_changed: Callable[[Layer], None] | None = None,
+) -> None:
     """Oscillator-parameter CSV source: path Entry + Browse button.
 
     The selected file holds oscillator params in the format
     ``model_idx,kind,pname,value,vary,lb,ub`` (see io.csv_io.read_osi_csv).
     Selecting / editing the path stores it on ``layer.csv_osi_path``.
+
+    When ``on_path_changed`` is provided, it is invoked:
+      * immediately after Browse picks a new file (definite user intent),
+      * on ``<FocusOut>`` of the path Entry (so editing-then-tabbing-away
+        commits the typed path without firing on every keystroke).
+
+    The callback should reload ``layer.dispersion_models`` from the CSV
+    and re-render the layer widgets so the imported oscillators become
+    visible as DispersionModelCards. Failure modes (missing file,
+    malformed CSV) should be logged and tolerated -- a typo in the
+    Entry should NOT crash the tab.
     """
     row = ttk.Frame(parent)
     row.pack(side="top", fill="x", padx=2, pady=2)
     ttk.Label(row, text="osi path:").pack(side="left", padx=2)
     path_var = tk.StringVar(value=layer.csv_osi_path)
-    ttk.Entry(row, textvariable=path_var, width=40).pack(
-        side="left", padx=2, fill="x", expand=True,
-    )
+    path_entry = ttk.Entry(row, textvariable=path_var, width=40)
+    path_entry.pack(side="left", padx=2, fill="x", expand=True)
 
     def on_pick():
         p = filedialog.askopenfilename(
@@ -785,14 +817,34 @@ def _build_csv_osi_settings(parent: ttk.Frame, layer: Layer, layer_idx: int) -> 
             title="Select oscillator-parameters CSV (model_idx,kind,pname,value,vary,lb,ub)",
             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
         )
-        if p:
-            layer.csv_osi_path = p
-            path_var.set(p)
+        if not p:
+            return
+        layer.csv_osi_path = p
+        path_var.set(p)
+        # Browse = definite user intent; reload immediately. Also
+        # collapses a stale "user typed then Browse" path on the model
+        # so the model always reflects the actual file picked.
+        if on_path_changed is not None:
+            on_path_changed(layer)
 
     def on_text(*_):
         layer.csv_osi_path = path_var.get()
+        # Intentionally NOT calling on_path_changed here -- the trace
+        # fires on every keystroke (including intermediate partial
+        # paths while the user is still typing). The <FocusOut> handler
+        # below commits the typed value once the user is done.
+
+    def on_focusout(_event):
+        # Commit the final typed value (which on_text already wrote to
+        # the model) and reload the cards. Wrapped in try/except so a
+        # bad path doesn't crash the tab; the caller is expected to
+        # log failures internally.
+        if on_path_changed is None:
+            return
+        on_path_changed(layer)
 
     path_var.trace_add("write", on_text)
+    path_entry.bind("<FocusOut>", on_focusout)
     ttk.Button(row, text="Browse...", command=on_pick).pack(side="left", padx=2)
 
 

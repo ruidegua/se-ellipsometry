@@ -1559,6 +1559,305 @@ def test_import_oscillators_to_layer_replaces_dispersion_models(tk_root):
     finally:
         os.unlink(csv_path)
 
+# ---------------------------------------------------------------------------
+# csv_osi path -> DispersionModelCard visibility
+# ---------------------------------------------------------------------------
+#
+# Bug (2026-08-25): after selecting RI source = csv_osi on a layer, no
+# DispersionModelCard appeared in the layer panel even after the user
+# picked a path via Browse. Root cause: _on_source_change cleared
+# layer.dispersion_models but did not load from csv_osi_path, and the
+# path Entry / Browse buttons in _build_csv_osi_settings stored the
+# path on the model but never triggered a re-render. Oscillators only
+# became visible after the user pressed Fit, which loaded them lazily
+# inside _ensure_osi_models.
+#
+# Fix: wire build_source_settings(... on_csv_osi_path_changed=...) to a
+# callback that (a) reads the CSV via read_osi_csv, (b) populates
+# layer.dispersion_models, (c) re-renders the layer widgets so the
+# cards show up. Also call it from _on_source_change when csv_osi is
+# picked on a layer whose path is already set (e.g. loaded from YAML).
+#
+# Tests below cover both the Browse-equivalent path change and the
+# _on_source_change path-already-set case, plus failure modes.
+
+
+def _write_csv_osi(path, models):
+    """Write a minimal csv_osi-format CSV.
+
+    Each entry in ``models`` is (kind, {pname: (value, vary, lb, ub)}).
+    model_idx is the 1-based list index.
+    """
+    lines = ["model_idx,kind,pname,value,vary,lb,ub"]
+    for i, (kind, params) in enumerate(models, start=1):
+        for pname, (val, vary, lb, ub) in params.items():
+            lines.append(
+                f"{i},{kind},{pname},{val},{str(vary)},{lb},{ub}"
+            )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+@pytest.mark.gui
+def test_fitter_csv_osi_path_already_set_loads_cards(tk_root):
+    """Regression: layer with source=csv_osi + non-empty csv_osi_path
+    shows DispersionModelCards immediately after _on_source_change.
+
+    Setup: substrate has csv_osi_path set BEFORE source is changed.
+    Flow: _on_source_change('csv_osi') -> triggers the path-changed
+    callback -> read_osi_csv populates dispersion_models -> cards
+    visible. Without the fix, dispersion_models stayed empty and no
+    cards appeared.
+    """
+    import os
+    import tempfile
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    fd, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        _write_csv_osi(Path(csv_path), [
+            ("Drude", {"wp": (8.0, True, 0.1, 30.0),
+                       "gamma": (0.2, True, 0.001, 5.0),
+                       "einf": (1.5, False, 0.0, 20.0)}),
+            ("Lorentz", {"Am": (1.2, True, 0.001, 200.0),
+                         "Br": (0.5, True, 0.005, 10.0),
+                         "En": (2.5, True, 0.05, 15.0),
+                         "Einf": (0.0, False, 0.0, 20.0)}),
+        ])
+        tab = FitterTab(tk_root)
+        # Pretend the layer was loaded from a YAML stack with a path
+        # already filled in. The source picker hasn't been touched
+        # yet, so the substrate is still source='model'.
+        sub = tab.layers[0]
+        sub.csv_osi_path = csv_path
+        assert sub.source == "model"
+
+        # Simulate the user picking csv_osi from the dropdown
+        tab._on_source_change(0, "csv_osi")
+        tk_root.update_idletasks()
+
+        # Both oscillators should now be visible as cards.
+        assert sub.source == "csv_osi"
+        assert len(sub.dispersion_models) == 2, (
+            f"expected 2 DispersionModel from CSV, got "
+            f"{len(sub.dispersion_models)}"
+        )
+        assert sub.dispersion_models[0].kind == "Drude"
+        assert sub.dispersion_models[1].kind == "Lorentz"
+        # And the cards should actually be rendered (cards list non-empty).
+        layer_widget = tab._layer_widgets[0]
+        cards = layer_widget["cards"]
+        assert len(cards) == 2, (
+            f"expected 2 DispersionModelCards in layer panel, got {len(cards)}. "
+            f"This is the actual user-visible bug: cards don't appear."
+        )
+    finally:
+        os.unlink(csv_path)
+
+
+@pytest.mark.gui
+def test_fitter_csv_osi_path_callback_reloads_cards(tk_root):
+    """Regression: invoking _on_csv_osi_path_changed (the Browse
+    callback) reloads dispersion_models and re-renders cards.
+
+    Without the fix, Browse just stored the path on the model and
+    the cards never appeared.
+    """
+    import os
+    import tempfile
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    fd, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        _write_csv_osi(Path(csv_path), [
+            ("Cauchy", {"A": (1.5, True, 1.0, 3.0),
+                       "B": (0.01, True, 0.0, 1.0),
+                       "C": (0.0, False, 0.0, 1.0)}),
+        ])
+        tab = FitterTab(tk_root)
+        sub = tab.layers[0]
+        # User picks csv_osi first (path empty -> no cards, expected)
+        tab._on_source_change(0, "csv_osi")
+        tk_root.update_idletasks()
+        assert sub.dispersion_models == []
+        assert tab._layer_widgets[0]["cards"] == [], (
+            "expected NO cards when csv_osi picked with empty path"
+        )
+
+        # Now user browses to a file -- this is what the Browse button
+        # does internally: writes the path, then calls our callback.
+        sub.csv_osi_path = csv_path
+        tab._on_csv_osi_path_changed(sub)
+        tk_root.update_idletasks()
+
+        assert len(sub.dispersion_models) == 1
+        assert sub.dispersion_models[0].kind == "Cauchy"
+        cards = tab._layer_widgets[0]["cards"]
+        assert len(cards) == 1, (
+            "Browse must re-render cards so the imported oscillator "
+            "becomes visible. Before the fix this stayed empty."
+        )
+
+        # Switching to another valid CSV re-loads (Browse twice)
+        fd2, csv_path2 = tempfile.mkstemp(suffix=".csv")
+        os.close(fd2)
+        try:
+            _write_csv_osi(Path(csv_path2), [
+                ("Lorentz", {"Am": (0.5, True, 0.001, 200.0),
+                             "Br": (0.3, True, 0.005, 10.0),
+                             "En": (3.0, True, 0.05, 15.0),
+                             "Einf": (0.0, False, 0.0, 20.0)}),
+                ("Lorentz", {"Am": (1.0, True, 0.001, 200.0),
+                             "Br": (0.4, True, 0.005, 10.0),
+                             "En": (4.0, True, 0.05, 15.0),
+                             "Einf": (0.0, False, 0.0, 20.0)}),
+            ])
+            sub.csv_osi_path = csv_path2
+            tab._on_csv_osi_path_changed(sub)
+            tk_root.update_idletasks()
+            assert len(sub.dispersion_models) == 2
+            assert all(m.kind == "Lorentz" for m in sub.dispersion_models)
+            assert len(tab._layer_widgets[0]["cards"]) == 2
+        finally:
+            os.unlink(csv_path2)
+    finally:
+        os.unlink(csv_path)
+
+
+@pytest.mark.gui
+def test_fitter_csv_osi_path_invalid_clears_cards(tk_root):
+    """Regression: invalid csv_osi path (missing file) clears cards,
+    does not crash the tab, and does not leave stale cards behind.
+
+    The visible signal of failure is "no cards". The log surface
+    captures the reason. Before the fix the tab would have either
+    crashed or left cards from a previous successful load.
+    """
+    import os
+    import tempfile
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    # First, load a valid CSV so cards exist
+    fd, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        _write_csv_osi(Path(csv_path), [
+            ("Cauchy", {"A": (1.5, True, 1.0, 3.0),
+                       "B": (0.01, True, 0.0, 1.0),
+                       "C": (0.0, False, 0.0, 1.0)}),
+        ])
+        tab = FitterTab(tk_root)
+        sub = tab.layers[0]
+        tab._on_source_change(0, "csv_osi")
+        tk_root.update_idletasks()
+        sub.csv_osi_path = csv_path
+        tab._on_csv_osi_path_changed(sub)
+        tk_root.update_idletasks()
+        assert len(sub.dispersion_models) == 1
+        assert len(tab._layer_widgets[0]["cards"]) == 1
+
+        # Now point at a path that does not exist -> should clear,
+        # not crash, and log an error (FitterTab has self.log).
+        sub.csv_osi_path = r"C:\does\not\exist\nope.csv"
+        tab._on_csv_osi_path_changed(sub)
+        tk_root.update_idletasks()
+
+        assert sub.dispersion_models == [], (
+            "invalid path must clear stale dispersion_models so the "
+            "user sees an empty card list (not a stale card from a "
+            "previous load)"
+        )
+        assert tab._layer_widgets[0]["cards"] == []
+        # Log surface should mention the failure.
+        log_text = tab.output_text.get("1.0", tk.END)
+        assert "csv_osi path not found" in log_text or "Failed to load" in log_text
+    finally:
+        os.unlink(csv_path)
+
+
+@pytest.mark.gui
+def test_fitter_csv_osi_empty_path_clears_cards(tk_root):
+    """Regression: setting csv_osi_path to '' clears cards (user
+    emptied the path Entry). Mirrors the user typing nothing / clearing
+    the field then tabbing away.
+    """
+    import os
+    import tempfile
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
+
+    fd, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        _write_csv_osi(Path(csv_path), [
+            ("Cauchy", {"A": (1.5, True, 1.0, 3.0),
+                       "B": (0.01, True, 0.0, 1.0),
+                       "C": (0.0, False, 0.0, 1.0)}),
+        ])
+        tab = FitterTab(tk_root)
+        sub = tab.layers[0]
+        tab._on_source_change(0, "csv_osi")
+        sub.csv_osi_path = csv_path
+        tab._on_csv_osi_path_changed(sub)
+        tk_root.update_idletasks()
+        assert len(tab._layer_widgets[0]["cards"]) == 1
+
+        # Clear the path
+        sub.csv_osi_path = ""
+        tab._on_csv_osi_path_changed(sub)
+        tk_root.update_idletasks()
+        assert sub.dispersion_models == []
+        assert tab._layer_widgets[0]["cards"] == []
+    finally:
+        os.unlink(csv_path)
+
+
+@pytest.mark.gui
+def test_generator_csv_osi_path_already_set_loads_cards(tk_root):
+    """GeneratorTab must also show cards when csv_osi + path is set.
+
+    Before the fix, generator_tab's _render_layer_widgets did not even
+    have a csv_osi branch -- only model -- so even after a successful
+    load (e.g. via _ensure_osi_models during build_ri), cards were
+    never rendered. Now the source-change path populates and the
+    render path shows the cards.
+    """
+    import os
+    import tempfile
+
+    from se_ellipsometry.gui.generator_tab import GeneratorTab
+
+    fd, csv_path = tempfile.mkstemp(suffix=".csv")
+    os.close(fd)
+    try:
+        _write_csv_osi(Path(csv_path), [
+            ("Lorentz", {"Am": (0.8, True, 0.001, 200.0),
+                         "Br": (0.4, True, 0.005, 10.0),
+                         "En": (2.8, True, 0.05, 15.0),
+                         "Einf": (0.0, False, 0.0, 20.0)}),
+        ])
+        tab = GeneratorTab(tk_root)
+        sub = tab.layers[0]
+        sub.csv_osi_path = csv_path
+        tab._on_source_change(0, "csv_osi")
+        tk_root.update_idletasks()
+
+        assert sub.source == "csv_osi"
+        assert len(sub.dispersion_models) == 1
+        assert sub.dispersion_models[0].kind == "Lorentz"
+        # The card must be visible in the rendered layer panel.
+        assert len(tab._layer_widgets[0]["cards"]) == 1, (
+            "GeneratorTab should render the imported oscillator as a "
+            "DispersionModelCard, just like FitterTab does. Before the "
+            "fix the csv_osi branch was missing from "
+            "_render_layer_widgets entirely."
+        )
+    finally:
+        os.unlink(csv_path)
 
 # ---------------------------------------------------------------------------
 # Fit analytic inverted epsilon dialog: Zoom/Reset 蔚2 + n_complex live sum

@@ -450,7 +450,8 @@ class GeneratorTab:
                     return callback
                 thick_var.trace_add("write", make_thick_callback())
 
-            # DispersionModelCard(s) -- only for model source (csv/db/mixed
+            # DispersionModelCard(s) -- for model source AND for csv_osi
+            # when its dispersion_models are populated (csv/db/mixed
             # have their own per-source widgets).
             card_frame = ttk.Frame(frame)
             card_frame.pack(side="top", fill="x", padx=2, pady=2)
@@ -459,6 +460,16 @@ class GeneratorTab:
                 for dm in layer.dispersion_models:
                     card = self._build_dispersion_card(card_frame, dm, idx, dm_idx=len(cards))
                     cards.append(card)
+            elif layer.source == "csv_osi" and layer.dispersion_models:
+                # csv_osi: oscillators imported from the CSV are cached
+                # into dispersion_models by _on_csv_osi_path_changed.
+                # Render them as editable cards so the user can see /
+                # tweak what got imported. Until the path is set /
+                # readable, dispersion_models is empty and no cards
+                # show (consistent with the fitter panel).
+                for dm_idx, dm in enumerate(layer.dispersion_models):
+                    card = self._build_dispersion_card(card_frame, dm, idx, dm_idx=dm_idx)
+                    cards.append(card)
 
             # Source-specific settings (csv path, db picker, mixed vf_B)
             source_frame = ttk.Frame(frame)
@@ -466,6 +477,7 @@ class GeneratorTab:
             build_source_settings(
                 source_frame, layer, idx,
                 db_tree_provider=lambda: self._get_db_tree(),
+                on_csv_osi_path_changed=self._on_csv_osi_path_changed,
             )
 
             # "Add dispersion" button
@@ -564,6 +576,15 @@ class GeneratorTab:
                 layer.dispersion_models = []
                 if not layer.csv_osi_path:
                     layer.csv_osi_path = ""
+                # If a path is already set (e.g. loaded from a YAML stack),
+                # populate immediately so the user sees the imported
+                # oscillators as cards rather than waiting until the next
+                # build / fit. _on_csv_osi_path_changed handles the
+                # empty-path case by clearing and falling through below.
+                if layer.csv_osi_path:
+                    self._on_csv_osi_path_changed(layer)
+                    self._refresh_diagram()
+                    return
             elif new_source == "db":
                 layer.dispersion_models = []
                 if not layer.db_shelf:
@@ -582,6 +603,42 @@ class GeneratorTab:
                     init_mixed(layer, vf_B=layer.vf_B or 0.30)
             self._render_layer_widgets()
             self._refresh_diagram()
+
+    def _on_csv_osi_path_changed(self, layer: Layer) -> None:
+        """Reload oscillators from ``layer.csv_osi_path`` and re-render cards.
+
+        Mirrors ``FitterTab._on_csv_osi_path_changed`` so the two tabs
+        stay consistent. See that method's docstring for the full
+        behavior contract (empty / valid / invalid path handling, never
+        raises). Generator's card re-render uses
+        ``_render_layer_widgets`` and then ``_refresh_diagram`` so the
+        stack diagram reflects the new oscillator set.
+
+        Note: GeneratorTab has no log surface (unlike FitterTab which
+        has ``self.log`` -> an output Text widget). Failures are
+        therefore silent here -- the visible signal is "no cards
+        appeared". Build_ri will also raise downstream if the path is
+        still bad when the user hits Generate, surfacing the issue in
+        the spectrum-generation error path.
+        """
+        from se_ellipsometry.io.csv_io import read_osi_csv
+
+        path = layer.csv_osi_path
+        if not path:
+            layer.dispersion_models = []
+            self._render_layer_widgets()
+            return
+        try:
+            models = read_osi_csv(path)
+        except Exception:
+            # FileNotFoundError, malformed CSV, missing required columns,
+            # etc. Empty list on any failure -- GeneratorTab has no log
+            # surface; see docstring above.
+            layer.dispersion_models = []
+            self._render_layer_widgets()
+            return
+        layer.dispersion_models = models
+        self._render_layer_widgets()
 
     # ----- source-specific widgets: see build_source_settings() in shared_widgets -----
 
