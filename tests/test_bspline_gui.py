@@ -25,7 +25,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-
 # ---------------------------------------------------------------------------
 # Fixtures + helpers
 # ---------------------------------------------------------------------------
@@ -138,8 +137,9 @@ def test_tools_section_has_bspline_button():
 
 def test_show_bspline_dialog_calls_backend():
     """show_bspline_dialog references fit_bspline_epsilon from the backend."""
-    from se_ellipsometry.gui import fitter_tools
     import inspect
+
+    from se_ellipsometry.gui import fitter_tools
     src = inspect.getsource(fitter_tools.show_bspline_dialog)
     assert "fit_bspline_epsilon" in src
     assert "wavelength_nm_to_energy_eV" in src
@@ -147,8 +147,9 @@ def test_show_bspline_dialog_calls_backend():
 
 def test_show_bspline_dialog_has_expected_knobs():
     """Dialog exposes all CLI-equivalent knobs as Tk vars."""
-    from se_ellipsometry.gui import fitter_tools
     import inspect
+
+    from se_ellipsometry.gui import fitter_tools
     src = inspect.getsource(fitter_tools.show_bspline_dialog)
     for knob in (
         "n_knots_var",
@@ -164,8 +165,9 @@ def test_show_bspline_dialog_has_expected_knobs():
 
 def test_show_bspline_dialog_has_export_and_handoff():
     """Dialog wires up CSV / JSON export + handoff to eps-fit dialog."""
-    from se_ellipsometry.gui import fitter_tools
     import inspect
+
+    from se_ellipsometry.gui import fitter_tools
     src = inspect.getsource(fitter_tools.show_bspline_dialog)
     for s in (
         "_do_export_csv",

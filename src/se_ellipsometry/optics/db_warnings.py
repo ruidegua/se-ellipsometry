@@ -66,9 +66,8 @@ def check_db_ranges(
             from refractiveindex import RefractiveIndexMaterial
         except ImportError:
             return out
-        mat_loader = lambda shelf, book, page: RefractiveIndexMaterial(  # noqa: E731
-            shelf=shelf, book=book, page=page
-        )
+        def mat_loader(shelf, book, page):
+            return RefractiveIndexMaterial(shelf=shelf, book=book, page=page)
 
     for layer in layers:
         if getattr(layer, "source", None) != "db":

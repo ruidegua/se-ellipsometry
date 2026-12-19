@@ -23,10 +23,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from se_ellipsometry.optics.se_bspline import (
-    BSplineEpsilon,
-    forward_psi_delta_from_eps,
     fit_bspline_epsilon,
-    wavelength_nm_to_energy_eV,
+    forward_psi_delta_from_eps,
 )
 
 

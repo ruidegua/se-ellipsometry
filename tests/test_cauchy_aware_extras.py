@@ -29,10 +29,10 @@ What we test
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from se_ellipsometry.core.layer import (
     DispersionModel,
+    Layer,
     layer_air,
     layer_model,
     layer_substrate,
@@ -40,13 +40,12 @@ from se_ellipsometry.core.layer import (
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting.optimizer import _needs_thickness_extras
 
-
 # ---------------------------------------------------------------------------
 # Builders
 # ---------------------------------------------------------------------------
 
 
-def _sub_with(kind: str, **overrides) -> "Layer":
+def _sub_with(kind: str, **overrides) -> Layer:
     sub = layer_substrate(source="model")
     dm = DispersionModel(kind)
     for pname, v in overrides.items():
@@ -56,7 +55,7 @@ def _sub_with(kind: str, **overrides) -> "Layer":
     return sub
 
 
-def _film_with(kind: str, **overrides) -> "Layer":
+def _film_with(kind: str, **overrides) -> Layer:
     """Build a middle (film) layer with the given dispersion kind."""
     dm = DispersionModel(kind)
     for pname, v in overrides.items():

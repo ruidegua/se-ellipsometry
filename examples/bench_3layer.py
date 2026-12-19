@@ -1,6 +1,5 @@
 """Quick diagnostic: measure single forward eval, then short fit."""
 
-import sys
 import time
 
 import numpy as np
@@ -8,8 +7,8 @@ import numpy as np
 from se_ellipsometry.core.dispersion import Lorentz
 from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_model, layer_substrate
 from se_ellipsometry.core.structure import Structure
-from se_ellipsometry.fitting.optimizer import collect_varying_params, fit
 from se_ellipsometry.fitting.batched_residuals import can_use_batched
+from se_ellipsometry.fitting.optimizer import collect_varying_params, fit
 from se_ellipsometry.optics.se_forward import forward_psi_delta
 
 

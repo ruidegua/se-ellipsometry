@@ -898,7 +898,6 @@ def test_generator_db_source_loads_at_least_one_material(tk_root):
     and the build_ri() path that scan_database -> {shelf, book, page}
     tuple -> RefractiveIndexMaterial creates.
     """
-    from se_ellipsometry import __version__  # noqa: F401
     from se_ellipsometry.gui.generator_tab import GeneratorTab
 
     tree = scan_database_safe()
@@ -1175,7 +1174,6 @@ def test_results_table_groups_same_kind_oscillators(tk_root):
             self._name = name
             self.value = value
             self.vary = True
-            from refnx.analysis import Parameter
             bounds = (0.0, 200.0) if "Am" in name else (0.0, 10.0)
             self.bounds = type("B", (), {"lb": bounds[0], "ub": bounds[1]})()
 
@@ -1233,7 +1231,7 @@ def test_app_initial_state_zoomed(tk_root):
     depends on the WM, but the call must not raise.
     """
     from se_ellipsometry.gui.app import App
-    app = App(tk_root)
+    _app = App(tk_root)
     assert tk_root.winfo_exists() == 1
     # Title is always set, regardless of maximize success
     assert tk_root.title() == "se-ellipsometry"
@@ -1301,8 +1299,9 @@ def test_fitter_tab_layout_separates_fit_panel_from_model_panel(tk_root):
     holds Fit controls + Plot + Results + Log, so the user can read the
     fit results without scrolling.
     """
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from tkinter import ttk
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
     tab = FitterTab(tk_root)
 
     # Direct children of tab.frame: [left_outer, right_outer]
@@ -1592,7 +1591,7 @@ def _write_csv_osi(path, models):
     for i, (kind, params) in enumerate(models, start=1):
         for pname, (val, vary, lb, ub) in params.items():
             lines.append(
-                f"{i},{kind},{pname},{val},{str(vary)},{lb},{ub}"
+                f"{i},{kind},{pname},{val},{vary!s},{lb},{ub}"
             )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1860,7 +1859,7 @@ def test_generator_csv_osi_path_already_set_loads_cards(tk_root):
         os.unlink(csv_path)
 
 # ---------------------------------------------------------------------------
-# Fit analytic inverted epsilon dialog: Zoom/Reset 蔚2 + n_complex live sum
+# Fit analytic inverted epsilon dialog: Zoom/Reset ε2 + n_complex live sum
 # ---------------------------------------------------------------------------
 
 
@@ -1870,7 +1869,7 @@ def _open_eps_dialog(tk_root):
     from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui.fitter_tools import show_fit_epsilon_dialog
 
-    app = App(tk_root)
+    _app = App(tk_root)
     tab = FitterTab(tk_root)
     arr = tab._read_data_file(
         r"D:\xiaorui_macOS\scripts\refellips\data\synthetic\SEDG_drude_1lor.dat"
@@ -1926,7 +1925,7 @@ def _get_text(b):
 
 @pytest.mark.gui
 def test_eps_dialog_has_zoom_and_reset_buttons(tk_root):
-    """Regression: eps dialog has explicit Box zoom 蔚2 and Reset 蔚2 buttons.
+    """Regression: eps dialog has explicit Box zoom ε2 and Reset ε2 buttons.
 
     Per user request (2026-08-07 14:54) these are rubber-band controls
     that operate ONLY on the eps2 subplot -- the NavigationToolbar's
@@ -1936,13 +1935,13 @@ def test_eps_dialog_has_zoom_and_reset_buttons(tk_root):
     dialog, _ = _open_eps_dialog(tk_root)
 
     zoom_btn = _find_widget_recursive(
-        dialog, lambda b: "Box zoom" in _get_text(b) and "蔚2" in _get_text(b),
+        dialog, lambda b: "Box zoom" in _get_text(b) and "ε2" in _get_text(b),
     )
     reset_btn = _find_widget_recursive(
-        dialog, lambda b: "Reset" in _get_text(b) and "蔚2" in _get_text(b),
+        dialog, lambda b: "Reset" in _get_text(b) and "ε2" in _get_text(b),
     )
-    assert zoom_btn is not None, "Box zoom 蔚2 button not found"
-    assert reset_btn is not None, "Reset 蔚2 button not found"
+    assert zoom_btn is not None, "Box zoom ε2 button not found"
+    assert reset_btn is not None, "Reset ε2 button not found"
 
 
 @pytest.mark.gui
@@ -1973,8 +1972,8 @@ def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
     fig = canvas.figure
     assert isinstance(fig, Figure)
 
-    ax_e2 = next(ax for ax in fig.axes if ax.get_ylabel() == "蔚2")
-    ax_e1 = next(ax for ax in fig.axes if ax.get_ylabel() == "蔚1")
+    ax_e2 = next(ax for ax in fig.axes if ax.get_ylabel() == "ε2")
+    ax_e1 = next(ax for ax in fig.axes if ax.get_ylabel() == "ε1")
     ax_r = next(ax for ax in fig.axes if ax.get_ylabel() == "residual")
 
     # Capture initial xlims. eps2 and eps1 align initially; residual
@@ -1984,11 +1983,11 @@ def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
     r_xlim_0 = ax_r.get_xlim()
     assert e2_xlim_0 == e1_xlim_0, "eps2 and eps1 must start aligned"
 
-    # Toggle "Box zoom 蔚2" mode on
+    # Toggle "Box zoom ε2" mode on
     box_btn = _find_widget_recursive(
         dialog, lambda b: "Box zoom" in _get_text(b),
     )
-    assert box_btn is not None, "Box zoom 蔚2 button not found"
+    assert box_btn is not None, "Box zoom ε2 button not found"
     box_btn.invoke()
     tk_root.update_idletasks()
 
@@ -2037,9 +2036,9 @@ def test_eps_dialog_box_zoom_eps2_does_not_touch_others(tk_root):
 
     # Reset: eps2 autoscales; eps1 + residual realign to match.
     reset_btn = _find_widget_recursive(
-        dialog, lambda b: "Reset 蔚2" in _get_text(b),
+        dialog, lambda b: "Reset ε2" in _get_text(b),
     )
-    assert reset_btn is not None, "Reset 蔚2 button not found"
+    assert reset_btn is not None, "Reset ε2 button not found"
     reset_btn.invoke()
     tk_root.update_idletasks()
 

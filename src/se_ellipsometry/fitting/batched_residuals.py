@@ -202,9 +202,7 @@ def can_use_batched_stack(stack: Structure) -> bool:
         for m in film.dispersion_models
         if m.kind != "TaucLorentz"
     )
-    if has_tl and n_other > 0:
-        return False
-    return True
+    return not (has_tl and n_other > 0)
 
 
 def _db_layer_complex_ri(substrate: LayerCls, wl_nm: np.ndarray) -> np.ndarray:
@@ -455,14 +453,14 @@ def _film_stack_tmm_predict(
     sin_th_air = np.sin(aoi_rad)
 
     N = len(films)
-    assert N == len(n_films) and N >= 1, (
+    assert len(n_films) == N and N >= 1, (
         "n_films and films must have the same length >= 1"
     )
 
     # Phase thicknesses for each film:
     # delta_i = 2π · n_i · d_i · cos(theta_i) / λ
     phase_thicknesses: list[np.ndarray] = []
-    for n_film, film in zip(n_films, films):
+    for n_film, film in zip(n_films, films, strict=False):
         d_nm = film.thickness_param.value * 0.1  # Å -> nm
         sin_th_film = sin_th_air / n_film  # Snell (n_air = 1)
         cos_th = np.sqrt(1.0 - sin_th_film ** 2)

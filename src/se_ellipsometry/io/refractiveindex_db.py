@@ -79,10 +79,7 @@ def scan_database(db_root: Path | None = None) -> dict[str, dict[str, list[tuple
     # Resolve the DB root. Two locations matter:
     #   - the catalog lives at <db>/catalog-nk.yml (sibling of data/)
     #   - the data files live at <db>/data/<shelf>/<book>/<nk|n>/<page>.yml
-    if db_root is None:
-        db_root = Path.home() / ".refractiveindex.info-database"
-    else:
-        db_root = Path(db_root)
+    db_root = Path.home() / ".refractiveindex.info-database" if db_root is None else Path(db_root)
     catalog_path = db_root / "catalog-nk.yml"
     data_root = db_root / "data"
 
@@ -90,7 +87,7 @@ def scan_database(db_root: Path | None = None) -> dict[str, dict[str, list[tuple
     if catalog_path.exists():
         try:
             import yaml
-            with open(catalog_path, "r", encoding="utf-8") as f:
+            with open(catalog_path, encoding="utf-8") as f:
                 catalog = yaml.safe_load(f)
             tree: dict[str, dict[str, list[tuple[str, str]]]] = {}
             for shelf in catalog:

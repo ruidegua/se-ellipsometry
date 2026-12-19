@@ -22,14 +22,13 @@ Design notes:
 
 from __future__ import annotations
 
+import contextlib
 import tkinter as tk
 from collections.abc import Callable
-import csv
 from pathlib import Path
 from tkinter import filedialog, ttk
 
 import numpy as np
-
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
@@ -129,11 +128,9 @@ class ParamRow(ttk.Frame):
         def _trace(*_):
             if self._suppress_bounds_trace:
                 return
-            try:
+            # User typed a non-numeric character mid-edit; ignore.
+            with contextlib.suppress(ValueError):
                 cb(self.name, self.bounds())
-            except ValueError:
-                # User typed a non-numeric character mid-edit; ignore.
-                pass
 
         self.lb_var.trace_add("write", _trace)
         self.ub_var.trace_add("write", _trace)
@@ -972,7 +969,7 @@ def _build_db_settings(
             # formatted display.
             prev = layer.db_page
             match = None
-            for opt, (p, _sub) in zip(options, pages):
+            for opt, (p, _sub) in zip(options, pages, strict=False):
                 if p == prev:
                     match = opt
                     break

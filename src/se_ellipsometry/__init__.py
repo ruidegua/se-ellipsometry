@@ -20,7 +20,7 @@ See CODE_MAP.md for the function-by-function migration plan from the legacy
 scripts in D:\\xiaorui_macOS\\scripts\\refellips\\.
 """
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 from se_ellipsometry.core import (
     DISPERSION_KINDS,
@@ -63,6 +63,9 @@ __all__ = [
     "DISPERSION_PRESETS",
     "EMA_METHODS",
     "HAS_RII",
+    # optics
+    "BSplineEpsilon",
+    "BSplineFitResult",
     # core
     "CombinedDispersion",
     "DispersionModel",
@@ -73,14 +76,11 @@ __all__ = [
     "Range",
     "Structure",
     "__version__",
+    "energy_eV_to_wavelength_nm",
     "energy_to_wavelength",
     "fit",
-    "fit_de",
-    # optics
-    "BSplineEpsilon",
-    "BSplineFitResult",
-    "energy_eV_to_wavelength_nm",
     "fit_bspline_epsilon",
+    "fit_de",
     "forward_psi_delta_from_eps",
     "generate",
     "invert_dataframe",
@@ -91,6 +91,6 @@ __all__ = [
     "layer_substrate",
     "make_mixed_layer",
     "scan_database",
-    "wavelength_to_energy",
     "wavelength_nm_to_energy_eV",
+    "wavelength_to_energy",
 ]

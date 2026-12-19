@@ -28,13 +28,15 @@ import time
 import numpy as np
 
 from se_ellipsometry.core.layer import (
-    DispersionModel, Layer, layer_air, layer_substrate,
+    DispersionModel,
+    Layer,
+    layer_air,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import collect_varying_params, fit
 from se_ellipsometry.fitting.optimizer import _needs_thickness_extras
 from se_ellipsometry.optics.se_forward import forward_psi_delta
-
 
 # ---------------------------------------------------------------------------
 # User-specified truth values
@@ -102,7 +104,7 @@ def main():
     rng = np.random.default_rng(42)
     psi_m = psi_t + rng.normal(scale=0.05, size=psi_t.shape)
     delta_m = delta_t + rng.normal(scale=0.05, size=delta_t.shape)
-    _flush_print(f"# Test-03: Drude(wp=9) + Lorentz(En=2) on db Si-Schinke")
+    _flush_print("# Test-03: Drude(wp=9) + Lorentz(En=2) on db Si-Schinke")
     _flush_print(f"# 1-4 eV, {N_POINTS} pts, AOI={AOI_DEG}, t={THICKNESS_TRUTH}A")
     _flush_print(f"\n[gen] forward (refellips fallback): {t_gen*1000:.1f}ms")
     _flush_print(f"      psi: shape={psi_t.shape}, finite={np.all(np.isfinite(psi_t))}")

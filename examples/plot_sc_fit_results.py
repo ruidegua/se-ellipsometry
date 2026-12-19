@@ -8,17 +8,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")  # non-interactive
 import matplotlib.pyplot as plt
 import numpy as np
 
-from se_ellipsometry.core.dispersion import Lorentz
 from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_substrate
 from se_ellipsometry.core.structure import Structure
-from se_ellipsometry.fitting import fit
 from se_ellipsometry.optics.se_forward import forward_psi_delta
 from se_ellipsometry.optics.se_inversion import invert_single
-from refellips.dispersion import TaucLorentz
 
 DATA_FILE = Path(r"D:\xiaorui_macOS\scripts\refellips\data\experimental\Sc.dat")
 OUT_FILE = Path(__file__).parent / "sc_fit_results.png"
@@ -36,9 +34,12 @@ def main():
     # Build iter 8 best model: 1 Drude + 5 osc (L3 = TaucLorentz, L4 split into L4a+L4b)
     sub = layer_substrate(source="model")
     dm_d = DispersionModel("Drude")
-    dm_d.param_dict["wp"].value = 2.697; dm_d.param_dict["wp"].vary = False
-    dm_d.param_dict["gamma"].value = 0.437; dm_d.param_dict["gamma"].vary = False
-    dm_d.param_dict["einf"].value = 0.0; dm_d.param_dict["einf"].vary = False
+    dm_d.param_dict["wp"].value = 2.697
+    dm_d.param_dict["wp"].vary = False
+    dm_d.param_dict["gamma"].value = 0.437
+    dm_d.param_dict["gamma"].vary = False
+    dm_d.param_dict["einf"].value = 0.0
+    dm_d.param_dict["einf"].vary = False
 
     # L2: En=1.30
     dm_l2 = DispersionModel("Lorentz")
@@ -77,8 +78,8 @@ def main():
     psi_mod, delta_mod = forward_psi_delta(s, wl, float(aoi[0]))
 
     # Invert data and model
-    n_data, k_data, eps1_data, eps2_data = invert_single(psi, delta, float(aoi[0]))
-    n_mod, k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, float(aoi[0]))
+    _n_data, _k_data, eps1_data, eps2_data = invert_single(psi, delta, float(aoi[0]))
+    _n_mod, _k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, float(aoi[0]))
 
     # Compute residuals on E>=1.5 eV
     mask_hi = E >= 1.5

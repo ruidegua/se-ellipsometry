@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "se-ellipsometry"
-version = "0.2.1"
+version = "0.2.2"
 description = "Generate, invert and fit spectroscopic ellipsometry (Ψ, Δ) data with a unified Python package and Tk GUI."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "ruidegua", email = "ruidegua@openclaw.local" },
 ]
@@ -26,7 +27,6 @@ keywords = [
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -53,7 +53,7 @@ gui = [
 dev = [
     "pytest>=7.3",
     "pytest-cov>=4.1",
-    "ruff>=0.1",
+    "ruff==0.17.8",  # pinned: CI lint gate must be reproducible (rule set moves with ruff releases)
 ]
 
 [project.urls]
@@ -88,6 +88,7 @@ target-version = "py310"
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 ignore = [
     "E501",  # line too long — handled by formatter/black later
+    "RUF001",  # ambiguous unicode in strings - Chinese GUI labels use full-width punctuation on purpose
     "RUF002",  # docstring ambiguous unicode — we use Greek letters on purpose
     "RUF012",  # mutable class attributes — needed for refnx/Parameter internals
 ]

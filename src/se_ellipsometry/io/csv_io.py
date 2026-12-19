@@ -244,10 +244,7 @@ def _read_nk_robust(
     # Detect nm vs um. SE nm values are 100-3000; um values are <10.
     # 50 nm is well below the UV cutoff and well above the longest
     # practical um wavelength.
-    if np.nanmax(w_raw) > 50.0:
-        w_um = w_raw / 1000.0
-    else:
-        w_um = w_raw.copy()
+    w_um = w_raw / 1000.0 if np.nanmax(w_raw) > 50.0 else w_raw.copy()
 
     # Sort ascending so refellips.RI's np.interp works.
     order = np.argsort(w_um, kind="mergesort")
@@ -332,11 +329,11 @@ def export_dat(
 
 
 __all__ = [
+    "_read_nk_robust",
     "export_dat",
+    "read_osi_csv",
     "read_se_csv",
     "write_se_csv",
-    "read_osi_csv",
-    "_read_nk_robust",
 ]
 
 

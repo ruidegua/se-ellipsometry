@@ -19,7 +19,6 @@ from pathlib import Path
 
 import numpy as np
 
-from se_ellipsometry.core.dispersion import Drude, Lorentz
 from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_substrate
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import fit
@@ -118,7 +117,7 @@ def report(name, structure, wl, psi_meas, delta_meas, aoi, e_focus=E_FOCUS):
     """Compute forward + report fit quality overall and above E_FOCUS."""
     psi_pred, delta_pred = forward_psi_delta(structure, wl, aoi)
     E = 1240.0 / wl
-    mask_hi = E >= e_focus
+    mask_hi = e_focus <= E
 
     def rmse(a, b):
         return float(np.sqrt(np.mean((a - b) ** 2)))
@@ -139,7 +138,7 @@ def report(name, structure, wl, psi_meas, delta_meas, aoi, e_focus=E_FOCUS):
     print(f"  RMSE Del: all = {rmse_del_all:.4f}, E>={e_focus} eV = {rmse_del_hi:.4f} deg")
 
     # eps1/eps2 from model vs from inversion of data
-    n_mod, k_mod = None, None
+    _n_mod, _k_mod = None, None
     return {
         "rmse_psi_all": rmse_psi_all, "rmse_psi_hi": rmse_psi_hi,
         "rmse_del_all": rmse_del_all, "rmse_del_hi": rmse_del_hi,
@@ -149,19 +148,19 @@ def report(name, structure, wl, psi_meas, delta_meas, aoi, e_focus=E_FOCUS):
 def report_eps_quality(structure, wl, psi_meas, delta_meas, aoi, e_focus=E_FOCUS):
     """Compare inverted (eps1, eps2) from data vs from model."""
     # Invert data
-    n_data, k_data, eps1_data, eps2_data = invert_single(psi_meas, delta_meas, aoi)
+    _n_data, _k_data, eps1_data, eps2_data = invert_single(psi_meas, delta_meas, aoi)
     # Forward model -> eps1/eps2 via structure
     # For semi-infinite substrate with air ambient, model psi/delta -> invert gives model eps
     psi_mod, delta_mod = forward_psi_delta(structure, wl, aoi)
-    n_mod, k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, aoi)
+    _n_mod, _k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, aoi)
 
     E = 1240.0 / wl
-    mask_hi = E >= e_focus
+    mask_hi = e_focus <= E
 
     def safe_rmse(a, b, m):
         return float(np.sqrt(np.mean((a[m] - b[m]) ** 2)))
 
-    print(f"\n=== eps1/eps2 quality ===")
+    print("\n=== eps1/eps2 quality ===")
     print(f"  eps1 RMSE: all = {safe_rmse(eps1_data, eps1_mod, np.ones_like(eps1_data, dtype=bool)):.4f}, "
           f"E>={e_focus} eV = {safe_rmse(eps1_data, eps1_mod, mask_hi):.4f}")
     print(f"  eps2 RMSE: all = {safe_rmse(eps2_data, eps2_mod, np.ones_like(eps2_data, dtype=bool)):.4f}, "
@@ -200,9 +199,6 @@ def main():
     # ===== Iteration-specific adjustments =====
     if args.iteration >= 2:
         # Adjust L4 Einf lower bound to 0 (per spec: bounds 0-20)
-        for p in models_spec[3]["params"].values():
-            if pname_in_param := (p.get("lb") if False else None):
-                pass
         l4 = models_spec[3]
         l4["params"]["Einf"]["lb"] = 0.0
         print(f"\n[iter {args.iteration}] Lowered L4 Einf lb: 0.5 -> 0.0")
@@ -768,7 +764,7 @@ def main():
                 print(f"  [iter {args.iteration}] Lorentz_5.{pname}: bounds [{p['lb']:.3f}, {p['ub']:.3f}]")
 
         # REPLACE L3 (idx 2) with TaucLorentz
-        l3 = models_spec.pop(2)
+        _l3 = models_spec.pop(2)
         taulorentz = {
             "kind": "TaucLorentz",
             "params": {
@@ -884,7 +880,7 @@ def main():
                         p["lb"], p["ub"] = max(v * 0.3, 0.001), v * 2.0
                     elif pname == "Einf":
                         p["lb"], p["ub"] = 0.0, 20.0
-        print(f"  [iter 9b] Strategy: shift TaucLorentz En 3.65 -> 3.40 (single peak to dip center)")
+        print("  [iter 9b] Strategy: shift TaucLorentz En 3.65 -> 3.40 (single peak to dip center)")
 
     # ===== Iteration 9a: add Lorentz at En=3.4 (narrow Br) =====
     if args.iteration >= 9 and args.iter_sub == 'a':
@@ -989,7 +985,7 @@ def main():
                 "Einf": {"value": 0.0,  "vary": False, "lb": 0.0,  "ub": 20.0},
             },
         })
-        print(f"  [iter 9a] Added L6 (Lorentz En=3.4, Br=0.3, Am=0.8) with tight bounds [3.2, 3.6] to force fit in dip region")
+        print("  [iter 9a] Added L6 (Lorentz En=3.4, Br=0.3, Am=0.8) with tight bounds [3.2, 3.6] to force fit in dip region")
 
     # ===== Iteration 9c: combine b+a (TaucLorentz En 3.40 + new Lorentz at En=3.4) =====
     if args.iteration >= 9 and args.iter_sub == 'c':
@@ -1094,7 +1090,7 @@ def main():
                 "Einf": {"value": 0.0,  "vary": False, "lb": 0.0,  "ub": 20.0},
             },
         })
-        print(f"  [iter 9c] Combined: TaucLorentz En 3.65->3.40 + L6 at En=3.4 (Br=0.3, Am=0.8)")
+        print("  [iter 9c] Combined: TaucLorentz En 3.65->3.40 + L6 at En=3.4 (Br=0.3, Am=0.8)")
 
     # ===== Iteration 9d: replace L4b (Lorentz) with TaucLorentz =====
     if args.iteration >= 9 and args.iter_sub == 'd':
@@ -1227,7 +1223,7 @@ def main():
                     p["lb"], p["ub"] = max(v * 0.5, 0.005), v * 1.5
                 elif pname == "Am":
                     p["lb"], p["ub"] = max(v * 0.3, 0.001), v * 2.0
-        print(f"  [iter 9d] Strategy: replace L4b (Lorentz) with TaucLorentz - asymmetric lineshape in 1.5-2.5 eV")
+        print("  [iter 9d] Strategy: replace L4b (Lorentz) with TaucLorentz - asymmetric lineshape in 1.5-2.5 eV")
 
     # ===== Iteration 9e: global research - widen all En bounds =====
     if args.iteration >= 9 and args.iter_sub == 'e':
@@ -1319,13 +1315,13 @@ def main():
         d["gamma"]["value"] = 0.437
         d["gamma"]["lb"], d["gamma"]["ub"] = 0.2, 0.8
 
-        print(f"  [iter 9e] Global research with WIDENED En bounds:")
-        print(f"    L2: En [0.5, 3.5] (was [0.7, 2.0])")
-        print(f"    TL L3: En [2.5, 5.0] (was [3.36, 3.94])")
-        print(f"    L4a: En [0.8, 3.0] (was [1.2, 2.0])")
-        print(f"    L4b: En [1.0, 3.5] (was [1.5, 2.5])")
-        print(f"    L5: En [4.0, 6.5] (was [4.9, 5.76])")
-        print(f"  [iter 9e] Strategy: global research - let optimizer explore bigger parameter space")
+        print("  [iter 9e] Global research with WIDENED En bounds:")
+        print("    L2: En [0.5, 3.5] (was [0.7, 2.0])")
+        print("    TL L3: En [2.5, 5.0] (was [3.36, 3.94])")
+        print("    L4a: En [0.8, 3.0] (was [1.2, 2.0])")
+        print("    L4b: En [1.0, 3.5] (was [1.5, 2.5])")
+        print("    L5: En [4.0, 6.5] (was [4.9, 5.76])")
+        print("  [iter 9e] Strategy: global research - let optimizer explore bigger parameter space")
 
     # ===== Iteration 10: hybrid - widen L3 (TL) En and L4a En bounds, start from iter 8 =====
     if args.iteration >= 10 and args.iter_sub == 'h':
@@ -1454,7 +1450,7 @@ def main():
                     p["lb"], p["ub"] = max(v * 0.5, 0.005), v * 1.5
                 elif pname == "Am":
                     p["lb"], p["ub"] = max(v * 0.3, 0.001), v * 2.0
-        print(f"  [iter 10h] Hybrid: iter 8 base + widen L3 (TL) En [2.8, 4.5] (was 3.36-3.94) + widen L4a En [1.0, 2.3] (was 1.2-2.0)")
+        print("  [iter 10h] Hybrid: iter 8 base + widen L3 (TL) En [2.8, 4.5] (was 3.36-3.94) + widen L4a En [1.0, 2.3] (was 1.2-2.0)")
 
     # Build substrate + structure
     sub = build_substrate(models_spec)

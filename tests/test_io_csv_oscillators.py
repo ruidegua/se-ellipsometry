@@ -104,7 +104,7 @@ def test_round_trip_single_kind(tmp_path, kind, params):
     assert m["params"] == pytest.approx(params)
     # Bounds default to preset
     spec = DISPERSION_PRESETS[kind]
-    for pname, (default_val, default_bounds) in spec.items():
+    for pname, (_default_val, default_bounds) in spec.items():
         assert m["bounds"][pname] == pytest.approx(default_bounds)
 
 

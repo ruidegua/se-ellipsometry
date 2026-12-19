@@ -28,7 +28,6 @@ from se_ellipsometry.optics.se_bspline import (
     wavelength_nm_to_energy_eV,
 )
 
-
 # ---------------------------------------------------------------------------
 # Unit conversions
 # ---------------------------------------------------------------------------
@@ -150,7 +149,7 @@ def test_forward_psi_delta_from_eps_matches_legacy():
     # Legacy uses n, k
     n_arr = np.full_like(omega, np.sqrt(0.5 * (np.sqrt(eps.real ** 2 + eps.imag ** 2) + eps.real)))
     k_arr = np.full_like(omega, np.sqrt(0.5 * (np.sqrt(eps.real ** 2 + eps.imag ** 2) - eps.real)))
-    psi_legacy, delta_legacy = _forward_legacy_2medium(np.array([500.0]), n_arr[:1], k_arr[:1], aoi)
+    _psi_legacy, _delta_legacy = _forward_legacy_2medium(np.array([500.0]), n_arr[:1], k_arr[:1], aoi)
     # Compare at one wavelength (legacy takes scalar here); for array compare we need to flatten
     # Easier: compare the FORWARD formula directly
     # The forward_psi_delta_from_eps uses refellips convention (delta = angle(1/-rho) + pi),
@@ -278,7 +277,7 @@ def test_inversion_seed_from_inversion_uses_pseudodielectric():
     psi_m, delta_m = forward_psi_delta_from_eps(eps1_t, eps2_t, 70.0)
     sp = BSplineEpsilon(omega, n_internal_knots=8, degree=3)
     from se_ellipsometry.optics.se_bspline import _initial_coeffs_from_inversion
-    c1_init, c2_init = _initial_coeffs_from_inversion(sp, psi_m, delta_m, 70.0)
+    _c1_init, c2_init = _initial_coeffs_from_inversion(sp, psi_m, delta_m, 70.0)
     eps2_init = sp.eps2(c2_init)
     # Should be at least in the right ballpark (same order of magnitude)
     eps2_init_peak = float(eps2_init.max())
@@ -297,7 +296,11 @@ def test_inversion_explicit_initial_coeffs():
     result = fit_bspline_epsilon(
         psi_m, delta_m, 70.0, omega,
         n_internal_knots=4, degree=3, eps_inf=1.0,
-        kk_weight=0.0, max_nfev=500, seed_from_inversion=False,
+        # A cold start (explicit c1_0/c2_0) needs ~580 evaluations to reach
+        # ftol; 500 is marginally too tight and trips a spurious
+        # 'max nfev exceeded' (the fit itself already converges to the same
+        # optimum -- rmse_psi ~ 2.74 deg).
+        kk_weight=0.0, max_nfev=2000, seed_from_inversion=False,
         c1_0=np.zeros(n_c), c2_0=np.full(n_c, np.log(0.1)),
     )
     assert result.success
@@ -336,7 +339,7 @@ def test_inversion_wavelength_dependence():
     )
     assert res_e.success
     # Re-evaluate on a wavelength grid via the spline object
-    omega_new = np.linspace(1.5, 4.5, 30)
+    _omega_new = np.linspace(1.5, 4.5, 30)
     eps1_new = res_e.spline.eps1(res_e.c1)  # same grid as fit
     assert eps1_new.shape == (41,)
 

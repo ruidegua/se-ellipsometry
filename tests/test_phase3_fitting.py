@@ -108,7 +108,6 @@ def test_bare_substrate_predict_with_scalar_aoi():
 
 def test_bare_substrate_speedup():
     """Fast path should be significantly faster than refellips loop."""
-    import refellips.reflect_modelSE as refmod  # noqa: F401
     from refellips.reflect_modelSE import ReflectModelSE
 
     sub = _bare_sub()

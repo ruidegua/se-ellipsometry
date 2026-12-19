@@ -17,8 +17,6 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from se_ellipsometry.io.csv_io import read_se_csv
 from se_ellipsometry.optics.se_bspline import (
     energy_eV_to_wavelength_nm,

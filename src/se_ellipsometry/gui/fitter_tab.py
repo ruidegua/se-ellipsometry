@@ -24,8 +24,6 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import numpy as np
-
-from .layout import _left_panel_width
 from matplotlib.figure import Figure
 
 from se_ellipsometry.core.dispersion import DISPERSION_PRESETS
@@ -41,6 +39,8 @@ from se_ellipsometry.gui.shared_widgets import (
 )
 from se_ellipsometry.gui.stack_diagram import draw_stack_diagram
 from se_ellipsometry.optics.se_forward import forward_psi_delta
+
+from .layout import _left_panel_width
 
 
 def _parse_param_name(name: str) -> tuple[str, str, int, str]:
@@ -587,13 +587,11 @@ class FitterTab:
             # sees the user's intent. Bounds don't change the model
             # output, so no plot/diagram refresh -- only fit semantics.
             if pname in dm.param_dict:
-                try:
+                # User typed garbage mid-edit; leave previous bounds alone.
+                with contextlib.suppress(ValueError, TypeError):
                     dm.param_dict[pname].bounds = (
                         float(new_bounds[0]), float(new_bounds[1]),
                     )
-                except (ValueError, TypeError):
-                    # User typed garbage mid-edit; leave previous bounds alone.
-                    pass
 
         def vary_getter(pname: str) -> bool:
             # Used by DispersionModelCard._rebuild_params to seed each
@@ -1136,7 +1134,7 @@ class FitterTab:
             else:
                 wavelengths = np.arange(300.0, 1700.5, 5.0)
                 aois = np.full_like(wavelengths, 70.0)
-                self.log(f"→ 无数据，使用默认预览: λ=[300,1700] nm, AOI=70°, N={len(wavelengths)}")  # noqa: RUF001
+                self.log(f"→ 无数据，使用默认预览: λ=[300,1700] nm, AOI=70°, N={len(wavelengths)}")
 
             orig_wl = self.wavelengths
             orig_aois = self.aois
@@ -1221,7 +1219,7 @@ class FitterTab:
         self.result_text.insert(tk.END, "┌─ Fit Results \n", "header")
         # Iterate group keys in encounter order so output is stable.
         seen_order: list[tuple[str, str, int]] = []
-        for i, p in enumerate(param_info):
+        for _i, p in enumerate(param_info):
             key = _parse_param_name(p["name"])[:3]
             if key not in seen_order:
                 seen_order.append(key)

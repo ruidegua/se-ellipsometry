@@ -22,7 +22,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-
 # ---------------------------------------------------------------------------
 # Fixtures + helpers
 # ---------------------------------------------------------------------------
@@ -142,6 +141,7 @@ def _button_with_text(parent, needle: str):
 def _fitter_tab_source() -> str:
     """Read the FitterTab source file via inspect (path-independent)."""
     import inspect
+
     from se_ellipsometry.gui.fitter_tab import FitterTab
     src_path = inspect.getsourcefile(FitterTab)
     return Path(src_path).read_text(encoding="utf-8")
@@ -171,8 +171,9 @@ def test_fitter_tab_has_trim_action_methods():
 
 def test_subrange_row_built_in_build_widgets():
     """The Sub-range row is built inside _build_widgets (called from __init__)."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     import inspect
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
     src = inspect.getsource(FitterTab._build_widgets)
     assert "Sub-range λ" in src, "Sub-range row label missing from _build_widgets"
     assert "wl_min_var" in src
@@ -184,8 +185,9 @@ def test_subrange_row_built_in_build_widgets():
 
 def test_load_data_snapshots_originals():
     """load_data() captures the loaded arrays into the _orig_* slots."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     import inspect
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
     src = inspect.getsource(FitterTab.load_data)
     assert "_orig_wavelengths" in src
     assert "_orig_psi_meas" in src
@@ -194,8 +196,9 @@ def test_load_data_snapshots_originals():
 
 def test_apply_trim_drops_caches_on_subset_change():
     """Applying a trim clears last_inversion / last_bspline / last_eps_fit."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     import inspect
+
+    from se_ellipsometry.gui.fitter_tab import FitterTab
     src = inspect.getsource(FitterTab._action_apply_trim)
     assert "last_inversion" in src
     assert "last_bspline" in src

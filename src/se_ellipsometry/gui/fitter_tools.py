@@ -17,9 +17,9 @@ import contextlib
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+import matplotlib.patches
 import numpy as np
 from matplotlib.figure import Figure
-import matplotlib.patches
 
 from se_ellipsometry.gui.shared_widgets import embed_matplotlib, pick_save_path
 
@@ -255,10 +255,8 @@ def show_fit_epsilon_dialog(tab) -> None:
     try:
         win.state("zoomed")
     except tk.TclError:
-        try:
+        with contextlib.suppress(tk.TclError):
             win.wm_attributes("-zoomed", True)
-        except tk.TclError:
-            pass
 
     info = ttk.Label(
         win,
@@ -824,10 +822,8 @@ def show_fit_epsilon_dialog(tab) -> None:
         for key in ("cid_press", "cid_release", "cid_motion"):
             cid = _zoom_eps2_state.get(key)
             if cid is not None:
-                try:
+                with contextlib.suppress(Exception):
                     preview_fig_holder["fig"].canvas.mpl_disconnect(cid)
-                except Exception:
-                    pass
                 _zoom_eps2_state[key] = None
 
         def _on_press(event):
@@ -841,10 +837,8 @@ def show_fit_epsilon_dialog(tab) -> None:
                 return
             _zoom_eps2_state["start"] = (event.xdata, event.ydata)
             if _zoom_eps2_state["rect"] is not None:
-                try:
+                with contextlib.suppress(Exception):
                     _zoom_eps2_state["rect"].remove()
-                except Exception:
-                    pass
                 _zoom_eps2_state["rect"] = None
             # Initial zero-width preview rectangle anchored at the click.
             rect = matplotlib.patches.Rectangle(
@@ -876,10 +870,8 @@ def show_fit_epsilon_dialog(tab) -> None:
             # cursor's x and y both feed into the box geometry. Use a
             # new Rectangle anchored at (min_x, min_y) with width/height
             # in data units.
-            try:
+            with contextlib.suppress(Exception):
                 _zoom_eps2_state["rect"].remove()
-            except Exception:
-                pass
             rect = matplotlib.patches.Rectangle(
                 (min(x0, x1), min(y0, y1)),
                 abs(x1 - x0), abs(y1 - y0),
@@ -933,10 +925,8 @@ def show_fit_epsilon_dialog(tab) -> None:
         """Remove the drag-preview rectangle if present."""
         rect = _zoom_eps2_state.get("rect")
         if rect is not None:
-            try:
+            with contextlib.suppress(Exception):
                 rect.remove()
-            except Exception:
-                pass
             _zoom_eps2_state["rect"] = None
 
     def _toggle_eps2_zoom():
@@ -1302,7 +1292,6 @@ def show_bspline_dialog(tab) -> None:
         return
 
     from se_ellipsometry.optics.se_bspline import (
-        energy_eV_to_wavelength_nm,
         fit_bspline_epsilon,
         wavelength_nm_to_energy_eV,
     )
@@ -1320,10 +1309,8 @@ def show_bspline_dialog(tab) -> None:
     try:
         win.state("zoomed")
     except tk.TclError:
-        try:
+        with contextlib.suppress(tk.TclError):
             win.wm_attributes("-zoomed", True)
-        except tk.TclError:
-            pass
 
     info = ttk.Label(
         win,
@@ -1420,12 +1407,12 @@ def show_bspline_dialog(tab) -> None:
     for ax, title in zip(
         axes,
         ["ε₁(ω): data + fit", "ε₂(ω): data + fit",
-         "Ψ residual (deg)", "Δ residual (deg)"],
+         "Ψ residual (deg)", "Δ residual (deg)"], strict=False,
     ):
         ax.set_title(title)
         ax.grid(True, alpha=0.3)
     fig.tight_layout()
-    canvas, toolbar = embed_matplotlib(plot_frame, fig)
+    canvas, _toolbar = embed_matplotlib(plot_frame, fig)
 
     # ----- Action row -----
     actions_frame = ttk.Frame(win)
@@ -1511,7 +1498,8 @@ def show_bspline_dialog(tab) -> None:
         # Analytical inversion for the "data" curves -- same grid as the fit
         try:
             from se_ellipsometry.optics.se_inversion import (
-                detect_delta_convention, invert_dataframe,
+                detect_delta_convention,
+                invert_dataframe,
             )
             sign = detect_delta_convention(
                 psi_plot,

@@ -19,6 +19,8 @@ from se_ellipsometry.core.dispersion import (
     build_dispersion,
 )
 from se_ellipsometry.optics.se_epsilon import (
+    _CLASS_NAME_TO_KIND,
+    _normalize_kind,
     eps1_formula,
     eps2_formula,
     epsilon_to_dataframe,
@@ -30,8 +32,6 @@ from se_ellipsometry.optics.se_epsilon import (
     layer_epsilon,
     model_epsilon,
     stack_overall_epsilon,
-    _normalize_kind,
-    _CLASS_NAME_TO_KIND,
 )
 
 # ---------------------------------------------------------------------------
