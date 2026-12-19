@@ -133,6 +133,10 @@ def catalog_by_shelf(catalog_entries):
 
 def test_catalog_is_nonempty(catalog_entries):
     """The catalog-nk.yml must have at least a few entries."""
+    if not REFRACTIVEINDEX_CATALOG.exists():
+        # The refractiveindex.info database is a local, opt-in download
+        # (~300 MB); it is not present on CI runners.
+        pytest.skip("refractiveindex.info database not present")
     assert len(catalog_entries) > 100, (
         f"Only {len(catalog_entries)} entries in catalog; expected 1000+"
     )
@@ -142,6 +146,8 @@ def test_catalog_covers_all_shelves(catalog_by_shelf):
     """The upstream catalog has 10 shelves; we'll check at least 5.
     We don't hard-code 10 because the catalog may grow over time.
     """
+    if not REFRACTIVEINDEX_CATALOG.exists():
+        pytest.skip("refractiveindex.info database not present")
     shelves = sorted(catalog_by_shelf.keys())
     print(f"Catalog shelves: {shelves}")
     assert len(shelves) >= 5, f"only {len(shelves)} shelves in catalog: {shelves}"
