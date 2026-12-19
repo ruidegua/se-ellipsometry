@@ -219,10 +219,23 @@ def test_cli_gen_default_aoi_single():
 
 
 def test_cli_main_entry_point_dispatch():
-    """`python -m se_ellipsometry` without subcommand launches GUI (we don't
-    actually run mainloop; just verify it imports and routes correctly)."""
-    import se_ellipsometry.__main__ as m
+    """`python -m se_ellipsometry` delegates to the CLI package.
 
-    # Should be callable
+    The package-root __main__ used to be a stale copy of the CLI dispatcher,
+    so `python -m se_ellipsometry bspline` reported 'Unknown subcommand' even
+    though the console script supported it.
+    """
+    import se_ellipsometry.__main__ as m
+    from se_ellipsometry.cli import __main__ as cli_main
+
     assert callable(m.main)
-    assert callable(m._launch_gui)
+    assert m.main is cli_main.main
+    assert callable(cli_main._launch_gui)
+
+
+def test_cli_bspline_subcommand_is_reachable():
+    """`python -m se_ellipsometry bspline` must reach the B-spline CLI."""
+    proc = _run_cli("bspline", "--help")
+    assert proc.returncode == 0, f"stderr: {proc.stderr}"
+    assert "usage" in proc.stdout.lower()
+    assert "Unknown subcommand" not in proc.stderr
