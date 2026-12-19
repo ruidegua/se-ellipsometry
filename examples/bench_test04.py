@@ -22,13 +22,15 @@ import time
 import numpy as np
 
 from se_ellipsometry.core.layer import (
-    DispersionModel, Layer, layer_air, layer_substrate,
+    DispersionModel,
+    Layer,
+    layer_air,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import collect_varying_params, fit
 from se_ellipsometry.fitting.optimizer import _needs_thickness_extras
 from se_ellipsometry.optics.se_forward import forward_psi_delta
-
 
 # Truth
 THICKNESS_TRUTH = 100.0
@@ -135,8 +137,8 @@ def main():
 
     stack_t = _build_stack(truth_specs)
 
-    _flush_print(f"# Test-04: 4-layer stack on db Si-Schinke")
-    _flush_print(f"# air | Lorentz1(En=2, 100A) | Lorentz2(En=4, 100A) | Si-Schinke")
+    _flush_print("# Test-04: 4-layer stack on db Si-Schinke")
+    _flush_print("# air | Lorentz1(En=2, 100A) | Lorentz2(En=4, 100A) | Si-Schinke")
     _flush_print(f"# 1-4 eV, {N_POINTS} pts, AOI={AOI_DEG}")
 
     # ---- Generate

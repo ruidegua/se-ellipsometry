@@ -8,23 +8,28 @@ Stack (bottom -> top, per user spec): sub(layer0) | layer2 Lorentz En=2
                                           | layer3 Lorentz En=4
                                           | air (ambient)
 """
-import sys
-import time
 import re
+import time
+
 import numpy as np
 
 from se_ellipsometry.core.layer import (
-    DispersionModel, Layer, layer_air, layer_substrate,
+    DispersionModel,
+    Layer,
+    layer_air,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import (
-    collect_varying_params, fit,
-    can_use_batched, can_use_batched_film, can_use_batched_db_film,
+    can_use_batched,
+    can_use_batched_db_film,
+    can_use_batched_film,
     can_use_batched_stack,
+    collect_varying_params,
+    fit,
 )
 from se_ellipsometry.fitting.optimizer import _needs_thickness_extras
 from se_ellipsometry.optics.se_forward import forward_psi_delta
-
 
 THICKNESS_TRUTH = 100.0
 
@@ -76,8 +81,7 @@ def _build(specs):
             f = Layer(name=spec.get("name", "film"), source="model")
             f.dispersion_models = [dm]
             f.thickness_param.value = spec.get("_thk",
-                                              THICKNESS_TRUTH if "_thk" not in spec
-                                              else spec["_thk"])
+                                              spec.get("_thk", THICKNESS_TRUTH))
             f.thickness = f.thickness_param.value
             layers.append(f)
     return Structure(layers)
@@ -109,7 +113,7 @@ def _parse_param(name):
     m = re.match(r"film_(Lorentz)_(\d+)_(Am|Br|En|Einf|thick)", name)
     if not m:
         return None
-    kind, idx_str, pname = m.group(1), int(m.group(2)), m.group(3)
+    _kind, idx_str, pname = m.group(1), int(m.group(2)), m.group(3)
     # idx=0 -> layer 1 in TRUTH_LAYERS (=L2), idx=1 -> layer 2 (=L3)
     truth_layer = TRUTH_LAYERS[1 + idx_str]
     return truth_layer, pname
@@ -220,7 +224,7 @@ def main():
             print(f"  FAIL: {type(ex).__name__}: {ex}")
 
         return result, t_fit
-    except Exception as ex:
+    except Exception:
         import traceback
         traceback.print_exc()
         return None, time.perf_counter() - t0

@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-19
+
+### Fixed
+- CI gate green again: `ruff check .` reports 0 errors (was 294) and the CI
+  test selection passes 263/263. Every workflow run since #9 (2026-08-06)
+  had failed in all 9 matrix jobs.
+- `tests/test_scaffold.py`: the version assertion follows `pyproject.toml`
+  instead of a hard-coded "0.1.0" (the package has been at 0.2.x since v0.2.0).
+- `tests/test_bspline.py`: a cold-start B-spline fit needs ~580 evaluations to
+  satisfy `ftol`; the 500 budget tripped a spurious "max nfev exceeded".
+  Budget raised to 2000 (identical optimum, rmse_psi ~ 2.74 deg).
+- `tests/test_phase4_gui.py`: the eps2 zoom-button lookups were committed with a
+  GBK-mojibake epsilon, so they searched for a label that never existed.
+
+### Changed
+- `ruff` is pinned to 0.17.8 in the dev extra: CI installed the newest ruff on
+  every run, so the lint rule set moved under the project.
+- pyproject: PEP 639 license metadata (`license = "MIT"` + `license-files`),
+  setuptools>=77, deprecated license classifier dropped.
+- CI: job `timeout-minutes: 30`; the slow-test step now collects test ids
+  instead of running a broken `-m "" --co` filter.
 ## [0.2.1] - 2026-08-22
 
 ### Added

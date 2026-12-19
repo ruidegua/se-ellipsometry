@@ -22,12 +22,13 @@ from pathlib import Path
 # Make the se_ellipsometry package importable.
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-import numpy as np
 import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from se_ellipsometry.core.layer import DispersionModel, layer_substrate, layer_air
+from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_substrate
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import fit
 from se_ellipsometry.optics.se_forward import forward_psi_delta
@@ -191,7 +192,7 @@ def main():
 
     # 3) Pick best (lowest chi2_red)
     best = min(results, key=lambda x: x[1].chi2_red)
-    best_name, best_r, best_s, best_rec, best_rpsi, best_rdel = best
+    best_name, best_r, best_s, best_rec, _best_rpsi, _best_rdel = best
     best_iter_num = int(best_name.split(":")[0].strip())
 
     # 4) Save best: CSV + plot
@@ -247,7 +248,7 @@ def main():
     print(f"Best iter: {best_name}")
     print(f"Snapshot: {csv_path}")
     print(f"Plot:     {plot_path}")
-    print(f"\nRecovered parameters (best):")
+    print("\nRecovered parameters (best):")
     for r in best_rec:
         b = r['lb']
         bb = r['ub']

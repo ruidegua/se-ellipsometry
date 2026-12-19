@@ -47,10 +47,10 @@ def main():
             print(f"      {pname:5s} = {prm.value:8.4g}  vary={prm.vary!s:5s}  bounds=[{lo:6.3g}, {hi:6.3g}]")
 
     # ----- Step 3: build_ri() on a csv_osi layer -> ScattererSE
-    from se_ellipsometry.core.layer import layer_substrate, layer_air
+    from se_ellipsometry.core.layer import layer_air, layer_substrate
     from se_ellipsometry.core.structure import Structure
-    from se_ellipsometry.optics.se_forward import forward_psi_delta
     from se_ellipsometry.fitting import collect_varying_params, fit
+    from se_ellipsometry.optics.se_forward import forward_psi_delta
 
     sub = layer_substrate(source="csv_osi", name="Sc-sub")
     sub.csv_osi_path = str(CSV_PATH)
@@ -72,7 +72,7 @@ def main():
     # ----- Step 5: verify optimizer mutates the SAME Parameter objects
     # (the build_ri reuses the cached dispersion_models, so the optimizer
     #  writes go to the same objects whose build_ri() returns the n/k)
-    print(f"\n[5] Same-Parameter-object check (key for fit to actually work):")
+    print("\n[5] Same-Parameter-object check (key for fit to actually work):")
     print("-" * 70)
     # Grab the first vary param, its id(), and confirm it's the SAME id after
     # another call to collect_varying_params (which returns the same objects
@@ -92,7 +92,7 @@ def main():
     print(f"\n[6] tiny fit smoke: status={result.status} chi2_red={result.chi2_red:.4e} nfev={result.nfev}")
 
     # ----- Step 7: confirm Parameter mutation propagated to the structure
-    print(f"\n[7] Parameter mutation check (the loaded params change as fit runs):")
+    print("\n[7] Parameter mutation check (the loaded params change as fit runs):")
     print("-" * 70)
     val_before = vp[0][1].value
     vp[0][1].value = val_before + 1.0  # simulate one optimizer write

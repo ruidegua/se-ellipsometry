@@ -21,17 +21,16 @@ from itertools import combinations
 
 import numpy as np
 
-from se_ellipsometry.core.dispersion import (
-    Cauchy, Drude, Gauss, Lorentz, Sellmeier, TaucLorentz,
-)
 from se_ellipsometry.core.layer import (
-    DispersionModel, Layer, layer_air, layer_model, layer_substrate,
+    DispersionModel,
+    Layer,
+    layer_air,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import fit
 from se_ellipsometry.fitting.optimizer import _needs_thickness_extras
-from se_ellipsometry.optics.se_forward import forward_psi_delta, generate
-
+from se_ellipsometry.optics.se_forward import forward_psi_delta
 
 # ---------------------------------------------------------------------------
 # Per-kind default parameters. Use DISPERSION_PRESETS (DispersionModel defaults)
@@ -155,7 +154,7 @@ def main():
     sub.db_book = "Si"
     sub.db_page = "Schinke"
 
-    _flush_print(f"# Test-02: db Si-Schinke + model film (oscillator combos)")
+    _flush_print("# Test-02: db Si-Schinke + model film (oscillator combos)")
     _flush_print(f"# {len(wl)} pts, {E_LO}-{E_HI} eV, AOI={AOI_DEG}, t={THICKNESS_A}A")
     _flush_print(f"# Cases: {len(ALL_CASES)}")
     _flush_print("")
@@ -191,7 +190,7 @@ def main():
                          n_starts=2, max_nfev=80)
             elapsed = time.perf_counter() - t0
             fit_status = "OK"
-            fit_exc = None
+            _fit_exc = None
         except Exception as ex:
             elapsed = time.perf_counter() - t0
             # Build a fake result so downstream code doesn't crash
@@ -202,7 +201,7 @@ def main():
                 "param_info": [],
             })()
             fit_status = f"FAIL ({type(ex).__name__})"
-            fit_exc = ex
+            _fit_exc = ex
 
         results.append({
             "group": group, "label": label,
@@ -259,7 +258,7 @@ def main():
     # ----- Aggregate timing
     _flush_print("")
     _flush_print("## Aggregate timing")
-    for group in ("2-osc Cauchy+Drude", "2-osc Cauchy+Lorentz", "2-osc Drude+Sellmeier",
+    for _group in ("2-osc Cauchy+Drude", "2-osc Cauchy+Lorentz", "2-osc Drude+Sellmeier",
                  "3-osc Drude+2Lor", "multi-osc Drude+4Lor"):
         # Filter by group label
         pass  # just print per-group summaries below
@@ -269,7 +268,7 @@ def main():
     _flush_print(f"  Total generate time: {total_gen:.2f}s  (across {len(results)} cases)")
     _flush_print(f"  Total fit time:      {total_fit:.2f}s  (across {len(results)} cases)")
     _flush_print(f"  Mean fit per case:    {total_fit/len(results):.2f}s")
-    _flush_print(f"  Fast-path: db-film fast path used (since db substrate + model film)")
+    _flush_print("  Fast-path: db-film fast path used (since db substrate + model film)")
 
     return results
 

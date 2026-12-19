@@ -1,11 +1,11 @@
 """Debug: time the 3-layer Cauchy fit."""
 import time
-import numpy as np
+
 from se_ellipsometry.core.dispersion import build_dispersion
-from se_ellipsometry.core.layer import DispersionModel, layer_substrate, layer_air, layer_model
+from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_model, layer_substrate
 from se_ellipsometry.core.structure import Structure
-from se_ellipsometry.optics.se_forward import generate
 from se_ellipsometry.fitting import fit
+from se_ellipsometry.optics.se_forward import generate
 
 print('[1] build 3-layer truth (air | 100A SiO2 | Si-Cauchy)...', flush=True)
 sub = layer_substrate(source='model')

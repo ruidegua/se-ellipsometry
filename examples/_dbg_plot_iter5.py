@@ -1,11 +1,12 @@
 """Quick ad-hoc plot for iter 5 (5 Lorentz, L4 split into L4a/L4b)."""
 from pathlib import Path
-import numpy as np
+
 import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from se_ellipsometry.core.dispersion import Lorentz
 from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_substrate
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.optics.se_forward import forward_psi_delta
@@ -48,8 +49,8 @@ def main():
     s = Structure([sub, layer_air()])
 
     psi_mod, delta_mod = forward_psi_delta(s, wl, aoi[0])
-    n_data, k_data, eps1_data, eps2_data = invert_single(psi_data, delta_data, aoi[0])
-    n_mod, k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, aoi[0])
+    _n_data, _k_data, eps1_data, eps2_data = invert_single(psi_data, delta_data, aoi[0])
+    _n_mod, _k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, aoi[0])
 
     mask_hi = E >= 1.5
 
@@ -58,7 +59,8 @@ def main():
     ax.scatter(E, psi_data, s=4, c="C0", alpha=0.5, label="data")
     ax.plot(E, psi_mod, "r-", lw=1.5, label="model")
     ax.axvline(1.5, color="gray", ls="--", lw=1, alpha=0.7)
-    ax.set_xlabel("Energy (eV)"); ax.set_ylabel("Psi (deg)")
+    ax.set_xlabel("Energy (eV)")
+    ax.set_ylabel("Psi (deg)")
     ax.set_xlim(E.min(), E.max())
     ax.legend(loc="best", fontsize=9)
     ax.set_title(f"Psi (RMSE all={np.sqrt(np.mean((psi_mod-psi_data)**2)):.3f}, "
@@ -70,7 +72,8 @@ def main():
     ax.scatter(E, delta_data, s=4, c="C0", alpha=0.5, label="data")
     ax.plot(E, delta_mod, "r-", lw=1.5, label="model")
     ax.axvline(1.5, color="gray", ls="--", lw=1, alpha=0.7)
-    ax.set_xlabel("Energy (eV)"); ax.set_ylabel("Delta (deg)")
+    ax.set_xlabel("Energy (eV)")
+    ax.set_ylabel("Delta (deg)")
     ax.set_xlim(E.min(), E.max())
     ax.legend(loc="best", fontsize=9)
     ax.set_title(f"Delta (RMSE all={np.sqrt(np.mean(delta_diff**2)):.3f}, "
@@ -80,7 +83,8 @@ def main():
     ax.scatter(E, eps1_data, s=4, c="C0", alpha=0.5, label="data")
     ax.plot(E, eps1_mod, "r-", lw=1.5, label="model")
     ax.axvline(1.5, color="gray", ls="--", lw=1, alpha=0.7)
-    ax.set_xlabel("Energy (eV)"); ax.set_ylabel("eps1")
+    ax.set_xlabel("Energy (eV)")
+    ax.set_ylabel("eps1")
     ax.set_xlim(E.min(), E.max())
     ax.legend(loc="best", fontsize=9)
     ax.set_title(f"eps1 (RMSE all={np.sqrt(np.mean((eps1_data-eps1_mod)**2)):.3f}, "
@@ -90,7 +94,8 @@ def main():
     ax.scatter(E, eps2_data, s=4, c="C0", alpha=0.5, label="data")
     ax.plot(E, eps2_mod, "r-", lw=1.5, label="model")
     ax.axvline(1.5, color="gray", ls="--", lw=1, alpha=0.7)
-    ax.set_xlabel("Energy (eV)"); ax.set_ylabel("eps2")
+    ax.set_xlabel("Energy (eV)")
+    ax.set_ylabel("eps2")
     ax.set_xlim(E.min(), E.max())
     ax.legend(loc="best", fontsize=9)
     ax.set_title(f"eps2 (RMSE all={np.sqrt(np.mean((eps2_data-eps2_mod)**2)):.3f}, "
@@ -104,15 +109,15 @@ def main():
     print(f"Saved {OUT_FILE}")
 
     print("\n=== Iter 5 parameters ===")
-    print(f"  Drude:  wp=2.7640  gamma=0.4670  einf=0")
-    print(f"  L2:     Am=2.3800  Br=0.6900  En=1.2900  Einf=0")
-    print(f"  L3:     Am=1.2400  Br=0.8800  En=3.7700  Einf=0")
-    print(f"  L4a:    Am=0.1200  Br=0.4200  En=1.6400  Einf=0  (small)")
-    print(f"  L4b:    Am=1.8000  Br=0.9100  En=2.0300  Einf=0.4100")
-    print(f"  L5:     Am=2.3700  Br=0.5200  En=5.4300  Einf=0")
+    print("  Drude:  wp=2.7640  gamma=0.4670  einf=0")
+    print("  L2:     Am=2.3800  Br=0.6900  En=1.2900  Einf=0")
+    print("  L3:     Am=1.2400  Br=0.8800  En=3.7700  Einf=0")
+    print("  L4a:    Am=0.1200  Br=0.4200  En=1.6400  Einf=0  (small)")
+    print("  L4b:    Am=1.8000  Br=0.9100  En=2.0300  Einf=0.4100")
+    print("  L5:     Am=2.3700  Br=0.5200  En=5.4300  Einf=0")
 
     # Quality
-    print(f"\n=== Quality ===")
+    print("\n=== Quality ===")
     print(f"  RMSE Psi:   {np.sqrt(np.mean((psi_mod-psi_data)**2)):.4f} deg")
     print(f"  RMSE Delta: {np.sqrt(np.mean(delta_diff**2)):.4f} deg")
     print(f"  RMSE eps1:  {np.sqrt(np.mean((eps1_data-eps1_mod)**2)):.4f}")

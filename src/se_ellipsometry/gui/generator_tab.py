@@ -28,8 +28,6 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import numpy as np
-
-from .layout import _left_panel_width
 from matplotlib.figure import Figure
 
 from se_ellipsometry.core.dispersion import DISPERSION_PRESETS
@@ -48,6 +46,8 @@ from se_ellipsometry.io.csv_io import write_se_csv
 from se_ellipsometry.optics.db_warnings import check_db_ranges
 from se_ellipsometry.optics.se_epsilon import layer_epsilon
 from se_ellipsometry.optics.se_forward import generate
+
+from .layout import _left_panel_width
 
 
 class GeneratorTab:

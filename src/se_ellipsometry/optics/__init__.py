@@ -1,6 +1,15 @@
 """optics -- forward model, inversion, eps(omega) + eps2 fit."""
 
 from se_ellipsometry.optics.db_warnings import check_db_ranges
+from se_ellipsometry.optics.se_bspline import (
+    BSplineEpsilon,
+    BSplineFitResult,
+    build_kk_matrix,
+    energy_eV_to_wavelength_nm,
+    fit_bspline_epsilon,
+    forward_psi_delta_from_eps,
+    wavelength_nm_to_energy_eV,
+)
 from se_ellipsometry.optics.se_epsilon import (
     eps1_formula,
     eps2_formula,
@@ -24,19 +33,11 @@ from se_ellipsometry.optics.se_inversion import (
     invert_single,
     nk_to_epsilon,
 )
-from se_ellipsometry.optics.se_bspline import (
-    BSplineEpsilon,
-    BSplineFitResult,
-    build_kk_matrix,
-    energy_eV_to_wavelength_nm,
-    fit_bspline_epsilon,
-    forward_psi_delta_from_eps,
-    wavelength_nm_to_energy_eV,
-)
 
 __all__ = [
     "BSplineEpsilon",
     "BSplineFitResult",
+    "build_kk_matrix",
     "check_db_ranges",
     "detect_delta_convention",
     "energy_eV_to_wavelength_nm",
@@ -62,5 +63,4 @@ __all__ = [
     "nk_to_epsilon",
     "stack_overall_epsilon",
     "wavelength_nm_to_energy_eV",
-    "build_kk_matrix",
 ]

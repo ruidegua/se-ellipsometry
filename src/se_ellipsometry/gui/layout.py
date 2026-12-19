@@ -19,6 +19,7 @@ Side-effect helpers apply to a real root:
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import tkinter as tk
 
@@ -91,10 +92,8 @@ def _maximize_window(root: tk.Tk) -> None:
       ``geometry(sw x sh + 0 + 0)`` directly.
     """
     if sys.platform == "win32":
-        try:
+        with contextlib.suppress(tk.TclError):
             root.state("zoomed")
-        except tk.TclError:
-            pass
         return
 
     if sys.platform == "darwin":
@@ -135,8 +134,8 @@ def _maximize_window(root: tk.Tk) -> None:
 
 
 __all__ = [
+    "_adaptive_geometry",
     "_compute_geometry",
     "_left_panel_width",
-    "_adaptive_geometry",
     "_maximize_window",
 ]

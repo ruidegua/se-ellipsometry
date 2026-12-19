@@ -14,22 +14,24 @@ Run from repo root:
 """
 from __future__ import annotations
 
-import sys
 import csv
+import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-import numpy as np
 import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 # Reuse everything from fit_ce_experimental.py
 from fit_ce_experimental import (
-    Drude, Lorentz, TaucLorentz,
-    ITERS, build_structure, run_one_iter,
+    ITERS,
+    run_one_iter,
 )
+
 from se_ellipsometry.optics.se_forward import forward_psi_delta
 from se_ellipsometry.optics.se_inversion import invert_single
 
@@ -135,7 +137,7 @@ def main():
         f.write(f"- RMSE Psi (E>=1.5) = {best_rpsi:.4f} deg\n")
         f.write(f"- RMSE Delta (E>=1.5) = {best_rdel:.4f} deg\n")
         f.write(f"- nfev = {best_r.nfev}, status = {best_r.status}\n")
-        f.write(f"- Model: 1 Drude + 5 oscillators (Sc iter 10h hybrid layout)\n\n")
+        f.write("- Model: 1 Drude + 5 oscillators (Sc iter 10h hybrid layout)\n\n")
         f.write(f"CSV: {csv_path.name}\n")
         f.write(f"Plot: {plot_path.name}\n")
     print(f"[Saved] {summary_path}")

@@ -84,7 +84,7 @@ def test_loads_2_column_file_with_k_zero(tmp_path):
         "0.400000,1.500000\n"
         "0.500000,1.700000\n"
     )
-    w, n, k = _read_nk_robust(p)
+    w, _n, k = _read_nk_robust(p)
     assert len(w) == 2
     assert np.all(k == 0.0)
 
@@ -172,8 +172,9 @@ def test_layer_csv_loads_legacy_format_via_refellips_RI(tmp_path):
     column header would crash refellips.RI; this loader now auto-
     detects and bypasses the issue.
     """
-    from se_ellipsometry.core.layer import layer_csv
     from refellips import RI
+
+    from se_ellipsometry.core.layer import layer_csv
 
     p = _write(tmp_path, "user_old.nk.csv",
         "# Source: se-ellipsometry substrate fit\n"
@@ -273,7 +274,7 @@ def test_robust_loader_matches_exporter_round_trip(tmp_path):
     p = tmp_path / "roundtrip.nk"
     export_substrate_nk(sub, wl, p, material_name="test")
 
-    w_um, n, k = _read_nk_robust(p)
+    w_um, _n, k = _read_nk_robust(p)
     assert w_um[0] == pytest.approx(0.300, abs=1e-6)
     assert w_um[-1] == pytest.approx(1.000, abs=1e-6)
     # k >= 0 (passive medium, exp reparameterization in Lorentz)

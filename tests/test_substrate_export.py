@@ -23,13 +23,10 @@ from __future__ import annotations
 
 import contextlib
 import csv
-import tempfile
 import tkinter as tk
-from pathlib import Path
 
 import numpy as np
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -76,6 +73,7 @@ def test_shared_widgets_exports_substrate_helpers():
 def test_fitter_tab_has_substrate_export_actions():
     """FitterTab declares both new actions."""
     import inspect
+
     from se_ellipsometry.gui.fitter_tab import FitterTab
     assert hasattr(FitterTab, "_action_export_substrate_oscillators")
     assert hasattr(FitterTab, "_action_export_substrate_nk")
@@ -90,6 +88,7 @@ def test_fitter_tab_has_substrate_export_actions():
 def test_eps_fit_dialog_has_export_nk_button():
     """The Fit-analytic-ε dialog has a 'Export nk (.nk)' button."""
     import inspect
+
     from se_ellipsometry.gui import fitter_tools as ft
     src = inspect.getsource(ft.show_fit_epsilon_dialog)
     # New label
@@ -112,7 +111,8 @@ def test_dispersion_models_roundtrip_through_csv(tmp_path):
     parameter values, vary flags, and bounds within float precision."""
     from se_ellipsometry.gui.shared_widgets import import_oscillators_to_layer
     from se_ellipsometry.io.csv_oscillators import (
-        dispersion_models_to_dicts, write_oscillators_csv,
+        dispersion_models_to_dicts,
+        write_oscillators_csv,
     )
 
     sub_orig = _build_substrate_with_lorentz(amp=8.5, br=0.25, en=2.7, einf=1.5)
@@ -238,8 +238,8 @@ def test_export_substrate_nk_sorts_ascending(tmp_path):
     lines = text.splitlines()
     # Column header is the only '#'-commented line that contains "wavelength"
     col_idx = next(
-        i for i, l in enumerate(lines)
-        if l.startswith("#") and "wavelength_um" in l
+        i for i, ln in enumerate(lines)
+        if ln.startswith("#") and "wavelength_um" in ln
     )
     data_lines = lines[col_idx + 1:]
     wl_out = [float(line.split(",")[0]) for line in data_lines]
@@ -260,11 +260,11 @@ def test_export_substrate_nk_self_consistency(tmp_path):
 
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
-    col_line = next(l for l in lines if "wavelength_um" in l)
+    col_line = next(ln for ln in lines if "wavelength_um" in ln)
     assert col_line == "# wavelength_um,n,k,eps1,eps2"
 
-    data_lines = [l for l in lines if not l.startswith("#")]
-    body = np.array([list(map(float, l.split(","))) for l in data_lines])
+    data_lines = [ln for ln in lines if not ln.startswith("#")]
+    body = np.array([list(map(float, ln.split(","))) for ln in data_lines])
     # Skip columns are in **um** -- conversion factor is irrelevant for
     # self-consistency check (eps1, eps2, n, k are all dimensionless)
     n_b = body[:, 1]
@@ -285,8 +285,9 @@ def test_export_substrate_nk_loads_via_refellips(tmp_path):
     header format failed: refellips.RI does `np.loadtxt(skiprows=1,
     delimiter=",")` and assumes wavelength in **micrometres**.
     """
-    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
     from refellips import RI
+
+    from se_ellipsometry.gui.shared_widgets import export_substrate_nk
 
     sub = _build_substrate_with_lorentz(amp=5.0, br=0.5, en=3.0)
     wl = np.linspace(400.0, 800.0, 41)
@@ -377,9 +378,9 @@ def test_substrate_export_oscillators_writes_file(tk_root, tmp_path, monkeypatch
     it on its source module (se_ellipsometry.gui.shared_widgets) rather
     than on the calling module.
     """
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     # Give the substrate a Lorentz model so the action has something to export
@@ -405,9 +406,9 @@ def test_substrate_export_oscillators_aborts_if_empty(
 ):
     """Empty substrate triggers a warning, not a file write."""
     from se_ellipsometry.core.layer import layer_substrate
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     # Replace substrate with one that has zero dispersion models
@@ -433,9 +434,9 @@ def test_substrate_export_nk_uses_loaded_wavelength_grid(
     tk_root, tmp_path, monkeypatch,
 ):
     """nk export uses the active measurement grid when available."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     tab.layers[0] = _build_substrate_with_lorentz(amp=5.5, br=0.3, en=3.0)
@@ -451,13 +452,13 @@ def test_substrate_export_nk_uses_loaded_wavelength_grid(
     text = target.read_text(encoding="utf-8")
     lines = text.splitlines()
     # Without material_name: 3 metadata comments + 1 #-prefixed col header + 100 data
-    n_header = sum(1 for l in lines if l.startswith("#"))
+    n_header = sum(1 for ln in lines if ln.startswith("#"))
     assert n_header == 4
-    n_data = sum(1 for l in lines if not l.startswith("#"))
+    n_data = sum(1 for ln in lines if not ln.startswith("#"))
     assert n_data == 100
     # Column header is "#"-prefixed (so refellips.RI skips it)
     col_line = next(
-        l for l in lines if "wavelength_um" in l
+        ln for ln in lines if "wavelength_um" in ln
     )
     assert col_line == "# wavelength_um,n,k"
     # First data row wavelength is in **um** (not nm)
@@ -470,9 +471,9 @@ def test_substrate_export_nk_uses_default_grid_when_no_data(
     tk_root, tmp_path, monkeypatch,
 ):
     """No data loaded -> fall back to the default 250-1700 nm / 200 pts grid."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     tab.layers[0] = _build_substrate_with_lorentz(amp=2.0, br=0.5, en=2.5)
@@ -487,8 +488,8 @@ def test_substrate_export_nk_uses_default_grid_when_no_data(
     text = target.read_text(encoding="utf-8")
     lines = text.splitlines()
     n_data = sum(
-        1 for l in lines
-        if not l.startswith("#") and not l.startswith("wavelength_nm")
+        1 for ln in lines
+        if not ln.startswith("#") and not ln.startswith("wavelength_nm")
     )
     assert n_data == 200  # default grid is 200 pts
 
@@ -499,9 +500,9 @@ def test_export_substrate_nk_aborts_if_empty(
 ):
     """Empty substrate triggers a warning, not a file write."""
     from se_ellipsometry.core.layer import layer_substrate
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     tab.layers[0] = layer_substrate()
@@ -524,9 +525,9 @@ def test_export_substrate_nk_logs_psi_delta_reminder_when_not_fit(
 ):
     """Without a layered Fit above the export, the log warns that the
     values are ε-space (not Ψ/Δ-refined) -- Option A documentation."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
     from se_ellipsometry.gui import shared_widgets as sw_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     tab.layers[0] = _build_substrate_with_lorentz(amp=4.0, br=0.4, en=3.0)
@@ -558,8 +559,8 @@ def test_fitter_tab_fit_warns_on_db_range_mismatch(
 ):
     """When a db-source layer is outside the loaded measurement range,
     _on_fit must surface a warning -- NOT silently fall back to air."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     # Substrate = db source: Si / Aspnes covers 206.6 - 829 nm.
@@ -605,8 +606,8 @@ def test_fitter_tab_fit_proceeds_when_user_accepts_db_warning(
     tk_root, tmp_path, monkeypatch,
 ):
     """When the user accepts the DB range warning, fit proceeds normally."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     from se_ellipsometry.core.layer import Layer
@@ -652,8 +653,8 @@ def test_fitter_tab_fit_skips_db_check_when_all_layers_in_range(
     tk_root, tmp_path, monkeypatch,
 ):
     """No DB layer / all DB layers in range -> no warning popup."""
-    from se_ellipsometry.gui.fitter_tab import FitterTab
     from se_ellipsometry.gui import fitter_tab as ft_mod
+    from se_ellipsometry.gui.fitter_tab import FitterTab
 
     tab = FitterTab(tk_root)
     # Use a model source substrate (no DB involved) -- no warning needed.

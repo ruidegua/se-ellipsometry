@@ -11,18 +11,20 @@ Run from repo root:
     python examples/plot_ce_200nm_si.py
 """
 from __future__ import annotations
+
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-import numpy as np
 import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
 from fit_ce_experimental import ITERS, run_one_iter
+
 from se_ellipsometry.optics.se_forward import forward_psi_delta
 from se_ellipsometry.optics.se_inversion import invert_single
 
@@ -42,7 +44,7 @@ def main():
     iter_name, iter_spec = ITERS[6]   # "widen L3 En, L4a En bounds (Sc iter 10h hybrid)"
     print(f"[{time.strftime('%H:%M:%S')}] Re-running {iter_name}")
     t0 = time.time()
-    name, r, s, _ = run_one_iter(iter_name, iter_spec, wl, psi_data, delta_data, aoi[0])
+    _name, r, s, _ = run_one_iter(iter_name, iter_spec, wl, psi_data, delta_data, aoi[0])
     elapsed = time.time() - t0
     print(f"  Done in {elapsed:.2f}s: chi2_red={r.chi2_red:.4e}")
 

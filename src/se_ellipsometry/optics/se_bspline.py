@@ -47,7 +47,6 @@ Provenance:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 import numpy as np
 from scipy.interpolate import BSpline
@@ -359,7 +358,7 @@ class BSplineFitResult:
     message: str
     n_data: int
     n_vary: int
-    spline: "BSplineEpsilon"
+    spline: BSplineEpsilon
     kk_residual: float = 0.0
 
 
@@ -374,7 +373,7 @@ def _initial_coeffs_from_inversion(spline_obj, psi_meas, delta_meas, aoi):
     from .se_inversion import invert_single
 
     aoi_init = float(np.asarray(aoi).flat[0])
-    n_arr, k_arr, eps1_inv, eps2_inv = invert_single(
+    _n_arr, _k_arr, eps1_inv, eps2_inv = invert_single(
         psi_meas, delta_meas, aoi_init, n_ambient=1.0
     )
     eps1_arr = np.asarray(eps1_inv, dtype=float)
@@ -401,8 +400,8 @@ def fit_bspline_epsilon(
     kk_weight: float = 0.0,
     max_nfev: int = 500,
     seed_from_inversion: bool = True,
-    c1_0: Optional[np.ndarray] = None,
-    c2_0: Optional[np.ndarray] = None,
+    c1_0: np.ndarray | None = None,
+    c2_0: np.ndarray | None = None,
     verbose: bool = False,
 ):
     """Fit a B-spline model to (Psi, Delta) data (bare substrate).
@@ -469,10 +468,7 @@ def fit_bspline_epsilon(
     psi_meas = psi_meas[order]
     delta_meas = delta_meas[order]
     aoi_in = np.asarray(aoi, dtype=float)
-    if aoi_in.ndim == 0:
-        aoi = float(aoi_in)
-    else:
-        aoi = aoi_in[order]
+    aoi = float(aoi_in) if aoi_in.ndim == 0 else aoi_in[order]
 
     spline = BSplineEpsilon(
         omega,

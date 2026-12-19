@@ -33,13 +33,16 @@ import numpy as np
 
 from se_ellipsometry.core.dispersion import build_dispersion
 from se_ellipsometry.core.layer import (
-    DispersionModel, layer_air, layer_model, layer_substrate,
+    DispersionModel,
+    Layer,
+    layer_air,
+    layer_model,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import fit
 from se_ellipsometry.optics.se_forward import generate
 from se_ellipsometry.optics.se_inversion import invert_single
-
 
 # ────────────────────────────────────────────────────────────────
 # Truth + sweep config
@@ -77,7 +80,7 @@ def build_truth_structure(thickness_A: float) -> Structure:
     return Structure([sub, film, layer_air()])
 
 
-def truth_layer(thickness_A: float, source: str) -> "Layer":
+def truth_layer(thickness_A: float, source: str) -> Layer:
     """Build a 'fit-side' layer at the given source for given thickness.
 
     For source='model' the layer matches truth exactly (so fit should
@@ -117,7 +120,7 @@ def truth_layer(thickness_A: float, source: str) -> "Layer":
         with path.open("w", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["wav_um", "n", "k"])
-            for wl_nm, ni, ki in zip(wl, n, k):
+            for wl_nm, ni, ki in zip(wl, n, k, strict=False):
                 w.writerow([f"{wl_nm/1000.0:.6g}", f"{ni:.6g}", f"{ki:.6g}"])
         film = layer_model(
             build_dispersion("Cauchy"), thickness_ang=thickness_A, name="film",
@@ -144,7 +147,7 @@ def truth_layer(thickness_A: float, source: str) -> "Layer":
     raise ValueError(f"unknown source: {source}")
 
 
-def truth_substrate(source: str) -> "Layer":
+def truth_substrate(source: str) -> Layer:
     """Build a 'fit-side' substrate at the given source."""
     if source in ("m", "model"):
         sub = layer_substrate(source="model")
@@ -176,7 +179,7 @@ def truth_substrate(source: str) -> "Layer":
         with path.open("w", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["wav_um", "n", "k"])
-            for wl_nm, ni, ki in zip(wl, n, k):
+            for wl_nm, ni, ki in zip(wl, n, k, strict=False):
                 w.writerow([f"{wl_nm/1000.0:.6g}", f"{ni:.6g}", f"{ki:.6g}"])
         sub = layer_substrate(source="csv")
         sub.csv_path = str(path)
@@ -317,7 +320,7 @@ def sweep():
                     row["A_lay_err"] = None
 
                 row["status"] = "ok"
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 row["gen_s"] = row.get("gen_s", 0.0)
                 row["fit_s"] = row.get("fit_s", 0.0)
                 row["A_sub_err"] = None

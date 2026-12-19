@@ -34,7 +34,6 @@ from se_ellipsometry.io.refractiveindex_db import (
     scan_database,
 )
 
-
 pytestmark = pytest.mark.skipif(
     not HAS_RII, reason="refractiveindex package not installed"
 )
@@ -232,7 +231,7 @@ def test_every_catalog_entry_loads(catalog_entries, catalog_by_shelf):
         f"queryable {n_queryable}, out-of-range {n_out_of_range}, "
         f"failed {sum(len(v) for v in failures_by_shelf.values())}",
         f"elapsed: {dt:.1f} s",
-        f"failures by shelf: " + ", ".join(
+        "failures by shelf: " + ", ".join(
             f"{k}={len(v)}" for k, v in failures_by_shelf.items()
         ),
     ]

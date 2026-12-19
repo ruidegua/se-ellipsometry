@@ -7,12 +7,17 @@ import numpy as np
 sys.path.insert(0, '.')
 
 from se_ellipsometry.core.layer import (
-    DispersionModel, Layer, layer_air, layer_substrate,
+    DispersionModel,
+    Layer,
+    layer_air,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import (
-    can_use_batched_film, can_use_batched_stack, can_use_batched_db_film,
     bare_film_stack_predict,
+    can_use_batched_db_film,
+    can_use_batched_film,
+    can_use_batched_stack,
 )
 
 
@@ -58,7 +63,8 @@ print(f"  psi range:  [{psi_st.min():.3f}, {psi_st.max():.3f}]")
 print(f"  delta range:[{delta_st.min():.3f}, {delta_st.max():.3f}]")
 
 # Force refellips via forward_psi_delta (after temporarily disabling stack)
-import se_ellipsometry.optics.se_forward as sf
+import se_ellipsometry.optics.se_forward as sf  # noqa: E402
+
 print("\n[refellips path]")
 orig_can_stack = sf.can_use_batched_stack
 sf.can_use_batched_stack = lambda *a, **k: False
@@ -72,7 +78,7 @@ sf.can_use_batched_stack = orig_can_stack
 
 # Compare
 print()
-print(f"[diff]")
+print("[diff]")
 print(f"  max |dpsi|  = {np.abs(psi_st - psi_ref).max():.3e}")
 print(f"  max |ddelta|= {np.abs(delta_st - delta_ref).max():.3e}")
 print(f"  rms dpsi    = {np.sqrt(((psi_st-psi_ref)**2).mean()):.3e}")

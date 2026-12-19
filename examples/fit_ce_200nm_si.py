@@ -17,8 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-import numpy as np
 import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -228,7 +229,7 @@ def main():
 
     # Pick best by chi2_red
     best = min(results, key=lambda x: x[1].chi2_red)
-    best_name, best_r, best_s, best_rpsi, best_rdel, best_thick = best
+    best_name, best_r, best_s, _best_rpsi, _best_rdel, best_thick = best
     best_iter_num = int(best_name.split(":")[0].strip())
 
     # Save best CSV (film oscillators + thickness)

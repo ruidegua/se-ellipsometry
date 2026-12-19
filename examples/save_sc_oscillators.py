@@ -4,9 +4,9 @@ Run from repo root:
     python examples/save_sc_oscillators.py            # default iter 2/4
     python examples/save_sc_oscillators.py --iter 5  # iter 5
 """
-from pathlib import Path
 import argparse
 import csv
+from pathlib import Path
 
 # Iter 2/4 best fit (1 Drude + 4 Lorentz) -- original snapshot
 ITER24 = [

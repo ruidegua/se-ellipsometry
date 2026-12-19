@@ -5,12 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-from se_ellipsometry.core.dispersion import Lorentz
 from se_ellipsometry.core.layer import DispersionModel, layer_air, layer_substrate
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.optics.se_forward import forward_psi_delta
 from se_ellipsometry.optics.se_inversion import invert_single
-from refellips.dispersion import TaucLorentz
 
 DATA_FILE = Path(r"D:\xiaorui_macOS\scripts\refellips\data\experimental\Sc.dat")
 
@@ -45,8 +43,8 @@ def main():
     s = Structure([sub, layer_air()])
 
     psi_mod, delta_mod = forward_psi_delta(s, wl, aoi[0])
-    n_data, k_data, eps1_data, eps2_data = invert_single(psi_data, delta_data, aoi[0])
-    n_mod, k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, aoi[0])
+    _n_data, _k_data, eps1_data, eps2_data = invert_single(psi_data, delta_data, aoi[0])
+    _n_mod, _k_mod, eps1_mod, eps2_mod = invert_single(psi_mod, delta_mod, aoi[0])
 
     # Focus on 3.2-4.0 eV
     mask_focus = (E >= 3.2) & (E <= 4.0)

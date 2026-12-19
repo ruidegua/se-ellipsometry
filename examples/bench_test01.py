@@ -14,14 +14,14 @@ import time
 
 import numpy as np
 
-from se_ellipsometry.core.dispersion import Lorentz
 from se_ellipsometry.core.layer import (
-    DispersionModel, layer_air, layer_model, layer_substrate,
+    DispersionModel,
+    layer_air,
+    layer_substrate,
 )
 from se_ellipsometry.core.structure import Structure
 from se_ellipsometry.fitting import collect_varying_params, fit
-from se_ellipsometry.optics.se_forward import forward_psi_delta, generate
-
+from se_ellipsometry.optics.se_forward import forward_psi_delta
 
 # ---------------------------------------------------------------------------
 # Test matrix
@@ -162,7 +162,7 @@ def main():
         film_t = _build_film_truth(cfg["oscillators"], t)
         stack_t = Structure([sub_t, film_t, layer_air()])
         t0 = time.perf_counter()
-        psi, delta = forward_psi_delta(stack_t, wl, AOI_DEG)
+        psi, _delta = forward_psi_delta(stack_t, wl, AOI_DEG)
         gen_ms = (time.perf_counter() - t0) * 1000
         _flush_print(
             f"  {cfg['name']:8s} t={t:5.1f}A  psi.shape={psi.shape} "
@@ -192,12 +192,13 @@ def main():
 
         # Quick check: which fast path will fit() use?
         from se_ellipsometry.fitting import (
-            can_use_batched, can_use_batched_film, fit,
+            can_use_batched,
+            can_use_batched_film,
         )
         fast_bare = can_use_batched(stack_f)
         fast_film = can_use_batched_film(stack_f)
 
-        var_info = collect_varying_params(stack_f)
+        _var_info = collect_varying_params(stack_f)
         t0 = time.perf_counter()
         result = fit(stack_f, wl, psi_m, delta_m, AOI_DEG,
                      n_starts=2, max_nfev=80)

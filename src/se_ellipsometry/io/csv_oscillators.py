@@ -85,7 +85,7 @@ def write_oscillators_csv(
             for pname, val in m["params"].items():
                 if pname not in spec:
                     continue  # skip unknown params (e.g. legacy columns)
-                default_val, default_bounds = spec[pname]
+                _default_val, default_bounds = spec[pname]
                 # DISPERSION_PRESETS doesn't carry vary defaults -- if the
                 # caller doesn't override, default to True (most fit params
                 # are varied; the GUI may toggle them off after import).
@@ -180,7 +180,7 @@ def read_oscillators_csv(path: str | Path) -> list[dict]:
         try:
             header = next(r)
         except StopIteration:
-            raise ValueError(f"Empty CSV file: {path}")
+            raise ValueError(f"Empty CSV file: {path}") from None
         if tuple(header) != CSV_HEADER:
             raise ValueError(
                 f"Bad CSV header {header!r}; expected {list(CSV_HEADER)!r}. "
@@ -240,7 +240,7 @@ def read_oscillators_csv(path: str | Path) -> list[dict]:
 
 __all__ = [
     "CSV_HEADER",
-    "write_oscillators_csv",
-    "read_oscillators_csv",
     "dispersion_models_to_dicts",
+    "read_oscillators_csv",
+    "write_oscillators_csv",
 ]
