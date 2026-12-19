@@ -20,7 +20,7 @@ See CODE_MAP.md for the function-by-function migration plan from the legacy
 scripts in D:\\xiaorui_macOS\\scripts\\refellips\\.
 """
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 from se_ellipsometry.core import (
     DISPERSION_KINDS,
