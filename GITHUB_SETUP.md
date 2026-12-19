@@ -1,88 +1,86 @@
-# GitHub setup
+# GitHub workflow — se-ellipsometry
 
-Phase 6: this document describes the manual steps to push `se-ellipsometry`
-to GitHub. Everything is local-ready; only the `gh` remote + push need
-to happen interactively.
+How this repository is published, and how a change is released.
+This replaces the Phase-6 "manual push" checklist: the repository is
+public, CI runs on every push and pull request, and releases are cut from
+tags.
 
-## Repository name
+## Repository
 
-`se-ellipsometry`
+| | |
+|---|---|
+| URL | https://github.com/ruidegua/se-ellipsometry |
+| Visibility | public |
+| License | MIT (see `LICENSE`) |
+| Default branch | `master` |
+| CI | `.github/workflows/ci.yml` — ruff + pytest on ubuntu/macos/windows x Python 3.10/3.11/3.12 |
+| Releases | v0.1.0, v0.2.0, v0.2.1, v0.2.2 |
 
-## Visibility
-
-Public (research tool, MIT license).
-
-## Push steps
-
-From `D:\xiaorui_macOS\scripts\se-ellipsometry\`:
-
-```bash
-# Create the repo on github.com first (with empty initial state, no README)
-# Then:
-git remote add origin https://github.com/<your-username>/se-ellipsometry.git
-git push -u origin master
-```
-
-The CI workflow at `.github/workflows/ci.yml` runs automatically on push:
-
-- Ruff lint
-- pytest on Linux + macOS + Windows, Python 3.10 + 3.11 + 3.12
-- Slow tests are run but failures are non-blocking (CI passes either way)
-
-## Tag the first release
+## Clone and install
 
 ```bash
-git tag -a v0.1.0 -m "Phase 0-6 complete: integrate SE_DataGenerator + SE_GUIFit into se_ellipsometry package"
-git push origin v0.1.0
+git clone https://github.com/ruidegua/se-ellipsometry.git
+cd se-ellipsometry
+pip install -e ".[dev]"      # runtime + pytest + ruff
+# or, runtime only:
+pip install -e ".[gui]"
 ```
 
-Or use the GitHub UI: Releases > Draft a new release > Tag = v0.1.0.
+Requires Python >= 3.10. Tkinter ships with CPython on Windows/macOS; on
+Linux install `python3-tk` separately.
 
-## GitHub Pages (optional, post-1.0)
+## Run
 
-The docs/ directory has Markdown source. To publish via GitHub Pages:
+```bash
+# GUI (Generate + Fit tabs)
+se-ellipsometry
+python -m se_ellipsometry            # same thing
 
-1. Settings > Pages > Source: "Deploy from a branch"
-2. Branch: `gh-pages`, folder: `/docs` (or root)
-3. Add a `.github/workflows/docs.yml` that builds mkdocs / sphinx
+# CLI
+python -m se_ellipsometry gen --stack examples/stack_3layer.yaml --out out.csv
+python -m se_ellipsometry fit --data out.csv --stack examples/stack_3layer.yaml
+python -m se_ellipsometry bspline --data synth.csv --out result.json
+```
 
-Not in 0.1.0 scope.
+## Develop
 
-## Topics / description (for the GitHub repo sidebar)
+```bash
+python -m pytest                              # full suite
+python -m pytest -k "not slow and not gui"    # exactly what CI runs
+python -m ruff check .                        # exactly what CI runs
+```
 
-Topics: `ellipsometry`, `refractive-index`, `optical-constants`,
-        `spectroscopic-ellipsometry`, `python`, `physics`, `thin-film`
+## Make a change
 
-Description: `Generate, invert and fit spectroscopic ellipsometry (Psi, Delta)
-              data. Pure-Python package + Tk GUI. Refractive-index DB
-              integration. ~250x faster bare-substrate fit path.`
+1. `git checkout -b feat/<topic>` from `master`.
+2. Commit with a conventional prefix: `feat(gui): ...`, `fix(fitting): ...`,
+   `test(db): ...`, `fix(ci): ...`.
+3. `git push -u origin feat/<topic>`, then open a pull request against
+   `master`.
+4. Wait for the CI matrix to go green (9 jobs). A green pull request is not
+   enough — merging to `master` triggers the same matrix again, and that
+   run has to be green too.
+5. Merge the pull request.
 
-## What to commit (already done in this branch)
+## Cut a release
 
-- All Phase 0-6 code (1.0-rc1): 14 commits on master
-- 156 tests (4 scaffold + 65 phase1 + 50 phase2 + 21 phase3 + 13 phase5 + 3 cli)
-- 4 docs + 4 examples + 2 stack YAMLs
-- CI workflow (Linux/macOS/Windows x 3 Python versions)
-- LICENSE (MIT), README, CHANGELOG
+1. Bump `version` in `pyproject.toml` **and** `__version__` in
+   `src/se_ellipsometry/__init__.py` (the scaffold test compares the two).
+2. Add a `CHANGELOG.md` section for the new version.
+3. Merge to `master`, tag `vX.Y.Z` on the master commit and publish the
+   release with that changelog section as the release notes.
 
-## Post-push checklist
+## Gotchas
 
-- [ ] Verify CI passes on first push (GitHub Actions tab)
-- [ ] Add a "About" section in repo settings with description + topics
-- [ ] Enable Discussions (optional)
-- [ ] Create v0.1.0 release from the v0.1.0 tag
-- [ ] Archive the legacy scripts: tar the legacy `D:\xiaorui_macOS\scripts\refellips\` folder
-      into `D:\xiaorui_macOS\scripts\refellips_archive_2026-08-06.tar.gz` and remove the
-      active folder. (Long-term project rule: legacy stays accessible
-      but doesn't shadow the new package.)
-
-## Long-term project workflow
-
-After 0.1.0:
-
-- New features go on `feature/*` branches, PRs to master
-- Backlog: see docs/ROADMAP.md "Post-1.0 follow-ups"
-  (multi-layer fast path, EMA fast path, bootstrap error bars,
-  cross-tab workflow polish, etc.)
-- Each phase gets its own commit with the `Phase N:` prefix for
-  easy history reading.
+- **ruff is pinned** (`ruff==0.17.8` in the `dev` extra). Unpinning it lets
+  CI adopt every new rule release, which can turn the build red without a
+  single code change — that is how this repository went 38 consecutive
+  red runs in August 2026.
+- **Tests that need local data skip instead of failing.** The
+  refractiveindex.info catalog (`~/.refractiveindex.info-database`, ~300 MB,
+  an opt-in local download) and the legacy data folder used by a few
+  integration tests only exist on the maintainer's machine; those tests
+  call `pytest.skip(...)` when the resource is missing.
+- **Encoding**: a Windows console with codepage 936 renders UTF-8
+  box-drawing characters, `ε` and CJK text as mojibake. Judge encodings from
+  raw bytes (`open(path, 'rb')`), never from console output.
