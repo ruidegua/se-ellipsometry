@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-19
+
+### Fixed
+- `python -m se_ellipsometry bspline` now works. The package-root
+  `__main__.py` was a stale copy of the CLI dispatcher that only handled
+  `gui|gen|fit`, while the `se-ellipsometry` console script (which points at
+  `se_ellipsometry.cli.__main__`) did support `bspline`. The root module now
+  delegates to the CLI package, so both spellings share one implementation.
+
+### Changed
+- `GITHUB_SETUP.md` rewritten: it described the Phase-6 manual-push checklist;
+  it now documents the current public-repo workflow (CI on every push/PR,
+  release-from-tag) and the ruff pin / local-data / encoding gotchas.
+
 ## [0.2.2] - 2026-12-19
 
 ### Fixed
