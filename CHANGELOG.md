@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-20
+
+### Changed
+- Slim-down pass, no behaviour change:
+  - removed 5 never-referenced functions (fit_epsilon2_spectrum,
+    fit_lorentz_to_psi_delta and its helper, n_k_complex,
+    _wrap_default_cauchy, _sync_gui_to_params);
+  - the two copies of the oscillator-import action in the Fit and
+    Generate tabs now share one helper in shared_widgets;
+  - fit_models_to_epsilon1 and fit_models_to_epsilon2 now share one
+    implementation (they were 78% identical). The fits stay bit-exact:
+    same fitted parameters, chi2_red, cost, nfev and result keys.
 ## [0.2.3] - 2026-12-19
 
 ### Fixed

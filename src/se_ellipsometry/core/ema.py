@@ -38,21 +38,6 @@ from se_ellipsometry.core.layer import Layer
 EMA_METHODS: tuple[str, ...] = ("linear", "maxwell-garnett", "bruggeman")
 
 
-def _wrap_default_cauchy(name: str) -> Layer:
-    """Internal: build a sub-layer defaulting to a single Cauchy 1.5."""
-    layer = Layer(name=name, source="model", is_subcomponent=True)
-    # Add a single Cauchy with preset values. We don't go through
-    # DispersionModel here because sub-layers in the legacy code store
-    # params as a list of dicts ({'kind': 'Cauchy', 'params': {...}}).
-    # To stay consistent with Phase 1's DispersionModel interface,
-    # we use DispersionModel directly.
-    from se_ellipsometry.core.layer import DispersionModel
-
-    dm = DispersionModel("Cauchy")
-    layer.dispersion_models = [dm]
-    return layer
-
-
 def init_mixed(
     parent: Layer,
     a_source: str = "model",

@@ -189,34 +189,6 @@ def epsilon_to_dataframe(wavelength_nm, eps1, eps2, n=None, k=None):
     return pd.DataFrame(out)
 
 
-def fit_epsilon2_spectrum(psi_data, delta_data, wavelength_nm, aoi_deg=70.0,
-                          model_factory=None, n_ambient=1.0):
-    """
-    Higher-level helper: given measured (Psi, Delta) vs lambda,
-    fit a parametric dispersion model and return the inferred eps2(omega)
-    spectrum.  Uses SE_GUIFit's fit machinery.
-
-    Parameters
-    ----------
-    psi_data, delta_data, wavelength_nm : array-like, same length
-    aoi_deg : float
-    model_factory : callable
-        Function that returns a configured (model) - typically you pass
-        the EllipsFitterGUI instance or a model class.  For flexibility, this
-        helper expects you to have already fit a model and pass it via
-        `model_factory=...` returning the refellips dispersion.
-    n_ambient : float
-
-    Returns
-    -------
-    pandas.DataFrame with columns: wavelength_nm, photon_energy_eV, eps1, eps2
-    """
-    if model_factory is None:
-        raise ValueError("model_factory required (return refellips dispersion model)")
-    model = model_factory()
-    return model_epsilon(model, wavelength_nm)
-
-
 # Self-test: Cauchy layer -> epsilon spectrum
 # =============================================================================
 # Fit a parametric dispersion model to eps2(omega) data
@@ -376,7 +348,6 @@ def fit_lorentz_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
     chi2_red = chi2 / max(n_data - 3, 1)   # 3 free params (Am, Br, En)
 
     # Build the actual Lorentz model with fitted params
-    from refellips import Lorentz
     from refnx.analysis import Parameter as P
     Am_p = P(Am, name='Am', bounds=Am_bounds)
     Br_p = P(Br, name='Br', bounds=Br_bounds)
@@ -608,7 +579,7 @@ def _build_refellips_from_kind_params(kind, params):
     dispersion shape, not just Einf constant), then sqrt for n+ik, then sum,
     then square.  Matches refellips.CombinedDispersion.complex() convention.
     """
-    from refellips import Cauchy, Gauss, Lorentz, Sellmeier, TaucLorentz
+    from refellips import Cauchy, Gauss, Sellmeier, TaucLorentz
     kind = _normalize_kind(kind)
     if kind == 'Lorentz':
         return Lorentz(Am=params['Am'], Br=params['Br'], En=params['En'],
@@ -723,19 +694,61 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
       'wavelength_nm', 'energies_eV', 'eps2_data'
       'result':    least_squares OptimizeResult
     """
-    from refnx.analysis import Parameter as P
+    return _fit_models_to_epsilon_part(
+        wavelength_nm, eps2_data, err=eps2_err, models=models,
+        part='eps2', combination_mode=combination_mode,
+        xtol=xtol, ftol=ftol, max_nfev=max_nfev, verbose=verbose)
+
+
+def fit_models_to_epsilon1(wavelength_nm, eps1_data, eps1_err=None,
+                            models=None, combination_mode='eps',
+                            xtol=1e-12, ftol=1e-12, max_nfev=5000,
+                            verbose=False):
+    """(v0.9) Mirror of fit_models_to_epsilon2 but fits eps1 (real part of eps).
+
+    Supports all 6 oscillator kinds (Lorentz, Gauss, TaucLorentz, Drude,
+    Cauchy, Sellmeier).  eps1 for each kind is computed via
+    `_build_refellips_from_kind_params(...).complex(wl_nm)` then
+    `eps1 = Re((n+ik)^2)`.  Uniform across kinds.
+
+    Parameters: same as fit_models_to_epsilon2 but with eps1 instead of eps2.
+
+    Returns: dict with 'models', 'params', 'chi2_red', etc.  Same structure
+    as fit_models_to_epsilon2.
+    """
+    return _fit_models_to_epsilon_part(
+        wavelength_nm, eps1_data, err=eps1_err, models=models,
+        part='eps1', combination_mode=combination_mode,
+        xtol=xtol, ftol=ftol, max_nfev=max_nfev, verbose=verbose)
+
+
+def _fit_models_to_epsilon_part(wavelength_nm, data, err=None,
+                                models=None, part='eps2',
+                                combination_mode='eps',
+                                xtol=1e-12, ftol=1e-12, max_nfev=5000,
+                                verbose=False):
+    """Fit oscillator models to eps1 or eps2 data.
+
+    Shared implementation of fit_models_to_epsilon1 and
+    fit_models_to_epsilon2: the two differ only in which part of eps is
+    fitted, so they differ only in the formula used and in the key the data
+    is stored under in the result dict.
+
+    part : "eps1" or "eps2"
+        Which part of the dielectric function is fitted.
+    """
     from scipy.optimize import least_squares
 
     wavelength_nm = np.asarray(wavelength_nm, dtype=float)
-    eps2_data = np.asarray(eps2_data, dtype=float)
-    if eps2_data.ndim == 0:
-        eps2_data = eps2_data.reshape(1)
+    data = np.asarray(data, dtype=float)
+    if data.ndim == 0:
+        data = data.reshape(1)
     energies = 1240.0 / wavelength_nm  # eV
 
-    if eps2_err is None:
-        sigma = np.ones_like(eps2_data)
+    if err is None:
+        sigma = np.ones_like(data)
     else:
-        sigma = np.asarray(eps2_err, dtype=float)
+        sigma = np.asarray(err, dtype=float)
         sigma = np.where(sigma > 0, sigma, 1.0)
 
     # Build Parameter objects for all params (per model)
@@ -782,8 +795,10 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
             # Direct sum of eps2 (default, no cross-terms)
             for mi, m in enumerate(models):
                 params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-                _e2 = eps2_formula(m['kind'], params, energies)[1]
-                total += _e2
+                if part == 'eps2':
+                    total += eps2_formula(m['kind'], params, energies)[1]
+                else:
+                    total += eps1_formula(m['kind'], params, energies)
         elif combination_mode == 'n_complex':
             # (v0.8.3) Sum (n + i*k) per model, then square to get combined eps2.
             # Matches refellips.CombinedDispersion.complex() behavior
@@ -803,11 +818,14 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
                 n_total += _n_ik.real
                 k_total += _n_ik.imag
             # combined_eps = (n_total + i*k_total)^2, imag part = 2*n*k
-            total = 2.0 * n_total * k_total
+            if part == 'eps2':
+                total = 2.0 * n_total * k_total
+            else:
+                total = ((n_total + 1j * k_total) ** 2).real
         else:
             raise ValueError(f"Unknown combination_mode: {combination_mode!r}; "
                              f"use 'eps' or 'n_complex'")
-        return (total - eps2_data) / sigma
+        return (total - data) / sigma
 
     result = least_squares(residuals, x0, bounds=(lb, ub), method='trf',
                            xtol=xtol, ftol=ftol, gtol=1e-12, max_nfev=max_nfev)
@@ -827,7 +845,7 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
         std = np.full(n_vary, np.nan)
 
     chi2 = float(np.sum(result.fun ** 2))
-    n_data = len(eps2_data)
+    n_data = len(data)
     chi2_red = chi2 / max(n_data - n_vary, 1)
 
     # Per-param result list
@@ -890,180 +908,9 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
         'n_data': n_data,
         'wavelength_nm': wavelength_nm,
         'energies_eV': energies,
-        'eps2_data': eps2_data,
+        f'{part}_data': data,
         'result': result,
     }
-
-
-def fit_models_to_epsilon1(wavelength_nm, eps1_data, eps1_err=None,
-                            models=None, combination_mode='eps',
-                            xtol=1e-12, ftol=1e-12, max_nfev=5000,
-                            verbose=False):
-    """(v0.9) Mirror of fit_models_to_epsilon2 but fits eps1 (real part of eps).
-
-    Supports all 6 oscillator kinds (Lorentz, Gauss, TaucLorentz, Drude,
-    Cauchy, Sellmeier).  eps1 for each kind is computed via
-    `_build_refellips_from_kind_params(...).complex(wl_nm)` then
-    `eps1 = Re((n+ik)^2)`.  Uniform across kinds.
-
-    Parameters: same as fit_models_to_epsilon2 but with eps1 instead of eps2.
-
-    Returns: dict with 'models', 'params', 'chi2_red', etc.  Same structure
-    as fit_models_to_epsilon2.
-    """
-    from refnx.analysis import Parameter as P
-    from scipy.optimize import least_squares
-
-    wavelength_nm = np.asarray(wavelength_nm, dtype=float)
-    eps1_data = np.asarray(eps1_data, dtype=float)
-    if eps1_data.ndim == 0:
-        eps1_data = eps1_data.reshape(1)
-    energies = 1240.0 / wavelength_nm
-
-    if eps1_err is None:
-        sigma = np.ones_like(eps1_data)
-    else:
-        sigma = np.asarray(eps1_err, dtype=float)
-        sigma = np.where(sigma > 0, sigma, 1.0)
-
-    if not models:
-        raise ValueError("models must be a non-empty list")
-    all_params = []
-    for mi, m in enumerate(models):
-        kind = m['kind']
-        defaults = _MODEL_PARAM_DEFAULTS.get(kind)
-        if defaults is None:
-            raise ValueError(f"Unknown model kind: {kind}")
-        m.setdefault('name', f"{kind}{mi+1}")
-        m_params = m.setdefault('params', {})
-        for pname, (def_val, def_bnd) in defaults.items():
-            pspec = m_params.setdefault(pname, {})
-            pspec.setdefault('value', def_val)
-            pspec.setdefault('vary', True)
-            pspec.setdefault('bounds', def_bnd)
-        for pname, pspec in m_params.items():
-            p = P(pspec['value'], name=f"{m['name']}_{pname}",
-                  bounds=pspec['bounds'])
-            p.vary = pspec['vary']
-            all_params.append((mi, pname, p))
-
-    varying_idx = [i for i, (_, _, p) in enumerate(all_params) if p.vary]
-    n_vary = len(varying_idx)
-    if n_vary == 0:
-        raise ValueError("At least one parameter must have vary=True")
-    x0 = np.array([all_params[i][2].value for i in varying_idx])
-    lb = np.array([all_params[i][2].bounds.lb for i in varying_idx])
-    ub = np.array([all_params[i][2].bounds.ub for i in varying_idx])
-    x0 = np.clip(x0, lb + 1e-12, ub - 1e-12)
-
-    def residuals(x):
-        for i, idx in enumerate(varying_idx):
-            all_params[idx][2].value = x[i]
-        total = np.zeros_like(energies)
-        if combination_mode == 'eps':
-            # (v0.9) Direct sum of eps1 (real part of eps sum)
-            for mi, m in enumerate(models):
-                params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-                total += eps1_formula(m['kind'], params, energies)
-        elif combination_mode == 'n_complex':
-            # Sum (n+ik), then eps1 = Re(sum^2) (cross-terms + KK-consistent)
-            wl_nm = 1240.0 / np.asarray(energies, dtype=float)
-            n_total = np.zeros_like(energies)
-            k_total = np.zeros_like(energies)
-            for mi, m in enumerate(models):
-                params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-                _m = _build_refellips_from_kind_params(m['kind'], params)
-                _n_ik = np.asarray(_m.complex(wl_nm), dtype=np.complex128)
-                n_total += _n_ik.real
-                k_total += _n_ik.imag
-            combined = (n_total + 1j * k_total) ** 2
-            total = combined.real  # eps1
-        else:
-            raise ValueError(f"Unknown combination_mode: {combination_mode!r}; "
-                             f"use 'eps' or 'n_complex'")
-        return (total - eps1_data) / sigma
-
-    result = least_squares(residuals, x0, bounds=(lb, ub), method='trf',
-                           xtol=xtol, ftol=ftol, gtol=1e-12, max_nfev=max_nfev)
-
-    for i, idx in enumerate(varying_idx):
-        all_params[idx][2].value = result.x[i]
-
-    try:
-        J = np.atleast_2d(result.jac)
-        cov = np.linalg.inv(J.T @ J)
-        diag = np.diag(cov)
-        std = np.sqrt(np.where(diag > 0, diag, np.nan))
-        std = np.where(np.isfinite(std), std, np.nan)
-    except np.linalg.LinAlgError:
-        std = np.full(n_vary, np.nan)
-
-    chi2 = float(np.sum(result.fun ** 2))
-    n_data = len(eps1_data)
-    chi2_red = chi2 / max(n_data - n_vary, 1)
-
-    param_results = []
-    for (mi, pname, p) in all_params:
-        try:
-            vi = varying_idx.index(all_params.index((mi, pname, p)))
-            err = float(std[vi])
-        except ValueError:
-            err = None
-        param_results.append({
-            'name': p.name, 'value': float(p.value),
-            'err': err, 'vary': bool(p.vary),
-            'bounds': (float(p.bounds.lb), float(p.bounds.ub)),
-            'model_idx': mi,
-        })
-
-    if verbose:
-        print(f"  fit: {n_vary}/{len(all_params)} vary, chi2_red={chi2_red:.4e}, nfev={result.nfev}")
-        for pr in param_results:
-            err_s = f"+/- {pr['err']:.2e}" if pr['err'] is not None else "(fixed)"
-            print(f"    {pr['name']:<14s} = {pr['value']:.6g}  {err_s}")
-
-    # Build fitted model instances
-    built = []
-    from refellips import Cauchy, Gauss, Lorentz, Sellmeier, TaucLorentz
-    for mi, m in enumerate(models):
-        kind = m['kind']
-        params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-        if kind == 'Lorentz':
-            built.append(Lorentz(Am=params['Am'], Br=params['Br'],
-                                 En=params['En'], Einf=params.get('Einf', 1.0)))
-        elif kind == 'Gauss':
-            built.append(Gauss(Am=params['Am'], Br=params['Br'],
-                               En=params['En'], Einf=params.get('Einf', 1.0)))
-        elif kind == 'TaucLorentz':
-            built.append(TaucLorentz(Am=params['Am'], C=params['C'],
-                                     En=params['En'], Eg=params.get('Eg', 1.0),
-                                     Einf=params.get('Einf', 1.0)))
-        elif kind == 'Drude':
-            built.append(DrudeSE(wp=params['wp'], gamma=params['gamma'],
-                                 einf=params.get('einf', 1.0), name=m['name']))
-        elif kind == 'Cauchy':
-            built.append(Cauchy(A=params['A'], B=params['B'], C=params['C'],
-                                name=m['name']))
-        elif kind == 'Sellmeier':
-            built.append(Sellmeier(Am=params['Am'], En=params['En'], P=params['P'],
-                                   Einf=params.get('Einf', 1.0), name=m['name']))
-
-    return {
-        'models': built,
-        'params': param_results,
-        'chi2_red': chi2_red,
-        'cost': chi2,
-        'nfev': int(result.nfev),
-        'status': int(result.status),
-        'n_vary': n_vary,
-        'n_data': n_data,
-        'wavelength_nm': wavelength_nm,
-        'energies_eV': energies,
-        'eps1_data': eps1_data,
-        'result': result,
-    }
-
-
 
 
 def fit_models_to_epsilon_both(wavelength_nm, eps1_data, eps2_data,
@@ -1095,7 +942,6 @@ def fit_models_to_epsilon_both(wavelength_nm, eps1_data, eps2_data,
     dict: same structure as fit_models_to_epsilon1/2, with extra key
     'target'='both'.
     """
-    from refnx.analysis import Parameter as P
     from scipy.optimize import least_squares
 
     wavelength_nm = np.asarray(wavelength_nm, dtype=float)
@@ -1291,97 +1137,6 @@ def fit_models_to_epsilon(wavelength_nm, eps1_data=None, eps2_data=None,
 # =============================================================================
 # Direct fit of Lorentz to (Psi, Delta) -- bypasses unstable pseudodielectric inversion
 # =============================================================================
-
-def _forward_psi_delta_lorentz(Am, Br, En, Einf, wav, aoi_deg=70.0, n_ambient=1.0):
-    """Compute (Psi, Delta) for a bare Lorentz substrate at wavelengths wav (nm)."""
-    n1 = n_ambient
-    theta = np.radians(aoi_deg)
-    sin_t1 = np.sin(theta)
-    cos_t1 = np.cos(theta)
-    E = 1240.0 / np.asarray(wav, dtype=float)
-    sub_lor = Lorentz(Am=P(Am), Br=P(Br), En=P(En), Einf=P(Einf))
-    eps = np.asarray(sub_lor.epsilon(E), dtype=np.complex128)
-    N = np.sqrt(eps)
-    sin_t2 = (n1 / N) * sin_t1
-    cos_t2 = np.sqrt(1.0 - sin_t2**2)
-    rp = (eps * cos_t1 - n1 * N * cos_t2) / (eps * cos_t1 + n1 * N * cos_t2)
-    rs = (n1 * cos_t1 - N * cos_t2) / (n1 * cos_t1 + N * cos_t2)
-    rho = rp / rs
-    psi = np.degrees(np.arctan(np.abs(rho)))
-    delta = np.degrees(np.angle(rho))
-    return psi, delta
-
-
-def fit_lorentz_to_psi_delta(wav, psi, delta, aoi_deg=70.0,
-                              Am_init=2.0, Br_init=0.3, En_init=2.0, Einf_init=1.0,
-                              try_sign_flip=True, n_ambient=1.0, verbose=False):
-    """Fit a single Lorentz oscillator directly to (Psi, Delta) data.
-
-    This bypasses the numerically-unstable pseudodielectric function inversion
-    for high-absorption materials (k_max >~5).  The forward model computes
-    (Psi, Delta) from a Lorentz substrate, and we minimize residuals in
-    (Psi, Delta) space.
-
-    Parameters
-    ----------
-    wav : array-like
-        Wavelengths in nm.
-    psi, delta : array-like
-        Ellipsometric angles in degrees.
-    aoi_deg : float
-    Am_init, Br_init, En_init, Einf_init : float
-        Initial values (can be approximate; we try sign-flip variant if requested).
-    try_sign_flip : bool
-        If True, also try -Delta (refnx convention) and pick the variant
-        with lower chi2.  Useful when the Delta sign convention is unknown.
-    n_ambient : float
-
-    Returns
-    -------
-    dict with: Am, Br, En, Einf, chi2_red, nfev, status, sign_flip_used (bool)
-    """
-    from scipy.optimize import least_squares
-    wav = np.asarray(wav, dtype=float)
-    psi = np.asarray(psi, dtype=float)
-    delta = np.asarray(delta, dtype=float)
-
-    def _do_fit(d_in, Am0, Br0, En0, Ei0):
-        Am_p = P(Am0, name='Am', bounds=(0.001, 200))
-        Br_p = P(Br0, name='Br', bounds=(0.005, 10))
-        En_p = P(En0, name='En', bounds=(0.05, 15))
-        Einf_p = P(Ei0, name='Einf', bounds=(0.5, 20))
-        def res(x):
-            Am_p.value, Br_p.value, En_p.value, Einf_p.value = x
-            p_m, d_m = _forward_psi_delta_lorentz(Am_p.value, Br_p.value, En_p.value,
-                                                  Einf_p.value, wav, aoi_deg, n_ambient)
-            r_psi = p_m - psi
-            r_del = (d_m - d_in + 180.0) % 360.0 - 180.0
-            return np.concatenate([r_psi, r_del])
-        x0 = [Am0, Br0, En0, Ei0]
-        bounds = ([0.001, 0.005, 0.05, 0.5], [200, 10, 15, 20])
-        r = least_squares(res, x0, bounds=bounds, method='trf',
-                           xtol=1e-14, ftol=1e-14, gtol=1e-14, max_nfev=2000)
-        Am_p.value, Br_p.value, En_p.value, Einf_p.value = r.x
-        chi2 = float(np.sum(r.fun**2))
-        return {'Am': float(Am_p.value), 'Br': float(Br_p.value),
-                'En': float(En_p.value), 'Einf': float(Einf_p.value),
-                'chi2_red': chi2 / max(2 * len(wav) - 4, 1),
-                'cost': chi2, 'nfev': int(r.nfev), 'status': int(r.status),
-                'result': r, 'sign_flip_used': False}
-
-    res_a = _do_fit(delta, Am_init, Br_init, En_init, Einf_init)
-    if verbose:
-        print("  Direct fit (as-is Delta): chi2=", res_a['chi2_red'], "Am=", res_a['Am'], "Br=", res_a['Br'], "En=", res_a['En'])
-    if not try_sign_flip:
-        return res_a
-    res_b = _do_fit(-delta, Am_init, Br_init, En_init, Einf_init)
-    res_b['sign_flip_used'] = True
-    if verbose:
-        print("  Direct fit (-Delta):      chi2=", res_b['chi2_red'], "Am=", res_b['Am'], "Br=", res_b['Br'], "En=", res_b['En'])
-    if res_b['chi2_red'] < res_a['chi2_red']:
-        return res_b
-    return res_a
-
 
 if __name__ == '__main__':
     import sys
