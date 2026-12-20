@@ -694,18 +694,61 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
       'wavelength_nm', 'energies_eV', 'eps2_data'
       'result':    least_squares OptimizeResult
     """
+    return _fit_models_to_epsilon_part(
+        wavelength_nm, eps2_data, err=eps2_err, models=models,
+        part='eps2', combination_mode=combination_mode,
+        xtol=xtol, ftol=ftol, max_nfev=max_nfev, verbose=verbose)
+
+
+def fit_models_to_epsilon1(wavelength_nm, eps1_data, eps1_err=None,
+                            models=None, combination_mode='eps',
+                            xtol=1e-12, ftol=1e-12, max_nfev=5000,
+                            verbose=False):
+    """(v0.9) Mirror of fit_models_to_epsilon2 but fits eps1 (real part of eps).
+
+    Supports all 6 oscillator kinds (Lorentz, Gauss, TaucLorentz, Drude,
+    Cauchy, Sellmeier).  eps1 for each kind is computed via
+    `_build_refellips_from_kind_params(...).complex(wl_nm)` then
+    `eps1 = Re((n+ik)^2)`.  Uniform across kinds.
+
+    Parameters: same as fit_models_to_epsilon2 but with eps1 instead of eps2.
+
+    Returns: dict with 'models', 'params', 'chi2_red', etc.  Same structure
+    as fit_models_to_epsilon2.
+    """
+    return _fit_models_to_epsilon_part(
+        wavelength_nm, eps1_data, err=eps1_err, models=models,
+        part='eps1', combination_mode=combination_mode,
+        xtol=xtol, ftol=ftol, max_nfev=max_nfev, verbose=verbose)
+
+
+def _fit_models_to_epsilon_part(wavelength_nm, data, err=None,
+                                models=None, part='eps2',
+                                combination_mode='eps',
+                                xtol=1e-12, ftol=1e-12, max_nfev=5000,
+                                verbose=False):
+    """Fit oscillator models to eps1 or eps2 data.
+
+    Shared implementation of fit_models_to_epsilon1 and
+    fit_models_to_epsilon2: the two differ only in which part of eps is
+    fitted, so they differ only in the formula used and in the key the data
+    is stored under in the result dict.
+
+    part : "eps1" or "eps2"
+        Which part of the dielectric function is fitted.
+    """
     from scipy.optimize import least_squares
 
     wavelength_nm = np.asarray(wavelength_nm, dtype=float)
-    eps2_data = np.asarray(eps2_data, dtype=float)
-    if eps2_data.ndim == 0:
-        eps2_data = eps2_data.reshape(1)
+    data = np.asarray(data, dtype=float)
+    if data.ndim == 0:
+        data = data.reshape(1)
     energies = 1240.0 / wavelength_nm  # eV
 
-    if eps2_err is None:
-        sigma = np.ones_like(eps2_data)
+    if err is None:
+        sigma = np.ones_like(data)
     else:
-        sigma = np.asarray(eps2_err, dtype=float)
+        sigma = np.asarray(err, dtype=float)
         sigma = np.where(sigma > 0, sigma, 1.0)
 
     # Build Parameter objects for all params (per model)
@@ -752,8 +795,10 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
             # Direct sum of eps2 (default, no cross-terms)
             for mi, m in enumerate(models):
                 params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-                _e2 = eps2_formula(m['kind'], params, energies)[1]
-                total += _e2
+                if part == 'eps2':
+                    total += eps2_formula(m['kind'], params, energies)[1]
+                else:
+                    total += eps1_formula(m['kind'], params, energies)
         elif combination_mode == 'n_complex':
             # (v0.8.3) Sum (n + i*k) per model, then square to get combined eps2.
             # Matches refellips.CombinedDispersion.complex() behavior
@@ -773,11 +818,14 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
                 n_total += _n_ik.real
                 k_total += _n_ik.imag
             # combined_eps = (n_total + i*k_total)^2, imag part = 2*n*k
-            total = 2.0 * n_total * k_total
+            if part == 'eps2':
+                total = 2.0 * n_total * k_total
+            else:
+                total = ((n_total + 1j * k_total) ** 2).real
         else:
             raise ValueError(f"Unknown combination_mode: {combination_mode!r}; "
                              f"use 'eps' or 'n_complex'")
-        return (total - eps2_data) / sigma
+        return (total - data) / sigma
 
     result = least_squares(residuals, x0, bounds=(lb, ub), method='trf',
                            xtol=xtol, ftol=ftol, gtol=1e-12, max_nfev=max_nfev)
@@ -797,7 +845,7 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
         std = np.full(n_vary, np.nan)
 
     chi2 = float(np.sum(result.fun ** 2))
-    n_data = len(eps2_data)
+    n_data = len(data)
     chi2_red = chi2 / max(n_data - n_vary, 1)
 
     # Per-param result list
@@ -860,175 +908,7 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
         'n_data': n_data,
         'wavelength_nm': wavelength_nm,
         'energies_eV': energies,
-        'eps2_data': eps2_data,
-        'result': result,
-    }
-
-
-def fit_models_to_epsilon1(wavelength_nm, eps1_data, eps1_err=None,
-                            models=None, combination_mode='eps',
-                            xtol=1e-12, ftol=1e-12, max_nfev=5000,
-                            verbose=False):
-    """(v0.9) Mirror of fit_models_to_epsilon2 but fits eps1 (real part of eps).
-
-    Supports all 6 oscillator kinds (Lorentz, Gauss, TaucLorentz, Drude,
-    Cauchy, Sellmeier).  eps1 for each kind is computed via
-    `_build_refellips_from_kind_params(...).complex(wl_nm)` then
-    `eps1 = Re((n+ik)^2)`.  Uniform across kinds.
-
-    Parameters: same as fit_models_to_epsilon2 but with eps1 instead of eps2.
-
-    Returns: dict with 'models', 'params', 'chi2_red', etc.  Same structure
-    as fit_models_to_epsilon2.
-    """
-    from scipy.optimize import least_squares
-
-    wavelength_nm = np.asarray(wavelength_nm, dtype=float)
-    eps1_data = np.asarray(eps1_data, dtype=float)
-    if eps1_data.ndim == 0:
-        eps1_data = eps1_data.reshape(1)
-    energies = 1240.0 / wavelength_nm
-
-    if eps1_err is None:
-        sigma = np.ones_like(eps1_data)
-    else:
-        sigma = np.asarray(eps1_err, dtype=float)
-        sigma = np.where(sigma > 0, sigma, 1.0)
-
-    if not models:
-        raise ValueError("models must be a non-empty list")
-    all_params = []
-    for mi, m in enumerate(models):
-        kind = m['kind']
-        defaults = _MODEL_PARAM_DEFAULTS.get(kind)
-        if defaults is None:
-            raise ValueError(f"Unknown model kind: {kind}")
-        m.setdefault('name', f"{kind}{mi+1}")
-        m_params = m.setdefault('params', {})
-        for pname, (def_val, def_bnd) in defaults.items():
-            pspec = m_params.setdefault(pname, {})
-            pspec.setdefault('value', def_val)
-            pspec.setdefault('vary', True)
-            pspec.setdefault('bounds', def_bnd)
-        for pname, pspec in m_params.items():
-            p = P(pspec['value'], name=f"{m['name']}_{pname}",
-                  bounds=pspec['bounds'])
-            p.vary = pspec['vary']
-            all_params.append((mi, pname, p))
-
-    varying_idx = [i for i, (_, _, p) in enumerate(all_params) if p.vary]
-    n_vary = len(varying_idx)
-    if n_vary == 0:
-        raise ValueError("At least one parameter must have vary=True")
-    x0 = np.array([all_params[i][2].value for i in varying_idx])
-    lb = np.array([all_params[i][2].bounds.lb for i in varying_idx])
-    ub = np.array([all_params[i][2].bounds.ub for i in varying_idx])
-    x0 = np.clip(x0, lb + 1e-12, ub - 1e-12)
-
-    def residuals(x):
-        for i, idx in enumerate(varying_idx):
-            all_params[idx][2].value = x[i]
-        total = np.zeros_like(energies)
-        if combination_mode == 'eps':
-            # (v0.9) Direct sum of eps1 (real part of eps sum)
-            for mi, m in enumerate(models):
-                params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-                total += eps1_formula(m['kind'], params, energies)
-        elif combination_mode == 'n_complex':
-            # Sum (n+ik), then eps1 = Re(sum^2) (cross-terms + KK-consistent)
-            wl_nm = 1240.0 / np.asarray(energies, dtype=float)
-            n_total = np.zeros_like(energies)
-            k_total = np.zeros_like(energies)
-            for mi, m in enumerate(models):
-                params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-                _m = _build_refellips_from_kind_params(m['kind'], params)
-                _n_ik = np.asarray(_m.complex(wl_nm), dtype=np.complex128)
-                n_total += _n_ik.real
-                k_total += _n_ik.imag
-            combined = (n_total + 1j * k_total) ** 2
-            total = combined.real  # eps1
-        else:
-            raise ValueError(f"Unknown combination_mode: {combination_mode!r}; "
-                             f"use 'eps' or 'n_complex'")
-        return (total - eps1_data) / sigma
-
-    result = least_squares(residuals, x0, bounds=(lb, ub), method='trf',
-                           xtol=xtol, ftol=ftol, gtol=1e-12, max_nfev=max_nfev)
-
-    for i, idx in enumerate(varying_idx):
-        all_params[idx][2].value = result.x[i]
-
-    try:
-        J = np.atleast_2d(result.jac)
-        cov = np.linalg.inv(J.T @ J)
-        diag = np.diag(cov)
-        std = np.sqrt(np.where(diag > 0, diag, np.nan))
-        std = np.where(np.isfinite(std), std, np.nan)
-    except np.linalg.LinAlgError:
-        std = np.full(n_vary, np.nan)
-
-    chi2 = float(np.sum(result.fun ** 2))
-    n_data = len(eps1_data)
-    chi2_red = chi2 / max(n_data - n_vary, 1)
-
-    param_results = []
-    for (mi, pname, p) in all_params:
-        try:
-            vi = varying_idx.index(all_params.index((mi, pname, p)))
-            err = float(std[vi])
-        except ValueError:
-            err = None
-        param_results.append({
-            'name': p.name, 'value': float(p.value),
-            'err': err, 'vary': bool(p.vary),
-            'bounds': (float(p.bounds.lb), float(p.bounds.ub)),
-            'model_idx': mi,
-        })
-
-    if verbose:
-        print(f"  fit: {n_vary}/{len(all_params)} vary, chi2_red={chi2_red:.4e}, nfev={result.nfev}")
-        for pr in param_results:
-            err_s = f"+/- {pr['err']:.2e}" if pr['err'] is not None else "(fixed)"
-            print(f"    {pr['name']:<14s} = {pr['value']:.6g}  {err_s}")
-
-    # Build fitted model instances
-    built = []
-    from refellips import Cauchy, Gauss, Lorentz, Sellmeier, TaucLorentz
-    for mi, m in enumerate(models):
-        kind = m['kind']
-        params = {pname: p.value for (mmi, pname, p) in all_params if mmi == mi}
-        if kind == 'Lorentz':
-            built.append(Lorentz(Am=params['Am'], Br=params['Br'],
-                                 En=params['En'], Einf=params.get('Einf', 1.0)))
-        elif kind == 'Gauss':
-            built.append(Gauss(Am=params['Am'], Br=params['Br'],
-                               En=params['En'], Einf=params.get('Einf', 1.0)))
-        elif kind == 'TaucLorentz':
-            built.append(TaucLorentz(Am=params['Am'], C=params['C'],
-                                     En=params['En'], Eg=params.get('Eg', 1.0),
-                                     Einf=params.get('Einf', 1.0)))
-        elif kind == 'Drude':
-            built.append(DrudeSE(wp=params['wp'], gamma=params['gamma'],
-                                 einf=params.get('einf', 1.0), name=m['name']))
-        elif kind == 'Cauchy':
-            built.append(Cauchy(A=params['A'], B=params['B'], C=params['C'],
-                                name=m['name']))
-        elif kind == 'Sellmeier':
-            built.append(Sellmeier(Am=params['Am'], En=params['En'], P=params['P'],
-                                   Einf=params.get('Einf', 1.0), name=m['name']))
-
-    return {
-        'models': built,
-        'params': param_results,
-        'chi2_red': chi2_red,
-        'cost': chi2,
-        'nfev': int(result.nfev),
-        'status': int(result.status),
-        'n_vary': n_vary,
-        'n_data': n_data,
-        'wavelength_nm': wavelength_nm,
-        'energies_eV': energies,
-        'eps1_data': eps1_data,
+        f'{part}_data': data,
         'result': result,
     }
 
