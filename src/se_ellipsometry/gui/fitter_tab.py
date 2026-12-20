@@ -1474,45 +1474,19 @@ class FitterTab:
         Log panel.
         """
         from se_ellipsometry.gui.shared_widgets import (
-            import_oscillators_to_layer,
-            pick_oscillator_csv,
+            import_oscillators_csv_into_substrate,
         )
 
-        if not self.layers or not self.layers[0].is_substrate:
-            messagebox.showwarning(
-                "No substrate", "No substrate layer found.",
-            )
-            return
-        sub = self.layers[0]
-        if sub.source != "model":
-            ok = messagebox.askokcancel(
-                "Switch substrate to model source?",
-                "The substrate source is not 'model'. Importing oscillators "
-                "will switch it to 'model' and replace its dispersion.",
-            )
-            if not ok:
-                return
-            sub.source = "model"
-        if sub.dispersion_models and any(
-            m.param_dict for m in sub.dispersion_models
-        ):
-            ok = messagebox.askokcancel(
-                "Replace substrate oscillators?",
-                f"Substrate currently has {len(sub.dispersion_models)} "
-                "oscillator(s). Importing from CSV will replace them. "
-                "Continue?",
-            )
-            if not ok:
-                return
-        path = pick_oscillator_csv(self.frame)
-        if not path:
-            return
+        sub = self.layers[0] if self.layers else None
         try:
-            n = import_oscillators_to_layer(sub, path)
+            result = import_oscillators_csv_into_substrate(sub, self.frame)
         except Exception as e:
             messagebox.showerror("Import failed", str(e))
             self.log(f"✗ Import oscillators failed: {e}")
             return
+        if result is None:
+            return
+        n, path = result
         self.log(f"✓ Imported {n} oscillator(s) into substrate from {path}")
         self._render_layer_widgets()
         self._refresh_diagram()

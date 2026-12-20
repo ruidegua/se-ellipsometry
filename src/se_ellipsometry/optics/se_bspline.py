@@ -248,11 +248,6 @@ class BSplineEpsilon:
         """Compute eps(omega) = eps1 + i*eps2."""
         return self.eps1(c1) + 1j * self.eps2(c2)
 
-    def n_k_complex(self, c1, c2):
-        """Compute complex refractive index N = sqrt(eps). Principal branch."""
-        return np.sqrt(self.eps_complex(c1, c2))
-
-
 # ---------------------------------------------------------------------------
 # 2-medium Fresnel from arbitrary eps(omega)
 # ---------------------------------------------------------------------------

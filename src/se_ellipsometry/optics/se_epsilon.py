@@ -189,34 +189,6 @@ def epsilon_to_dataframe(wavelength_nm, eps1, eps2, n=None, k=None):
     return pd.DataFrame(out)
 
 
-def fit_epsilon2_spectrum(psi_data, delta_data, wavelength_nm, aoi_deg=70.0,
-                          model_factory=None, n_ambient=1.0):
-    """
-    Higher-level helper: given measured (Psi, Delta) vs lambda,
-    fit a parametric dispersion model and return the inferred eps2(omega)
-    spectrum.  Uses SE_GUIFit's fit machinery.
-
-    Parameters
-    ----------
-    psi_data, delta_data, wavelength_nm : array-like, same length
-    aoi_deg : float
-    model_factory : callable
-        Function that returns a configured (model) - typically you pass
-        the EllipsFitterGUI instance or a model class.  For flexibility, this
-        helper expects you to have already fit a model and pass it via
-        `model_factory=...` returning the refellips dispersion.
-    n_ambient : float
-
-    Returns
-    -------
-    pandas.DataFrame with columns: wavelength_nm, photon_energy_eV, eps1, eps2
-    """
-    if model_factory is None:
-        raise ValueError("model_factory required (return refellips dispersion model)")
-    model = model_factory()
-    return model_epsilon(model, wavelength_nm)
-
-
 # Self-test: Cauchy layer -> epsilon spectrum
 # =============================================================================
 # Fit a parametric dispersion model to eps2(omega) data
@@ -376,7 +348,6 @@ def fit_lorentz_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
     chi2_red = chi2 / max(n_data - 3, 1)   # 3 free params (Am, Br, En)
 
     # Build the actual Lorentz model with fitted params
-    from refellips import Lorentz
     from refnx.analysis import Parameter as P
     Am_p = P(Am, name='Am', bounds=Am_bounds)
     Br_p = P(Br, name='Br', bounds=Br_bounds)
@@ -608,7 +579,7 @@ def _build_refellips_from_kind_params(kind, params):
     dispersion shape, not just Einf constant), then sqrt for n+ik, then sum,
     then square.  Matches refellips.CombinedDispersion.complex() convention.
     """
-    from refellips import Cauchy, Gauss, Lorentz, Sellmeier, TaucLorentz
+    from refellips import Cauchy, Gauss, Sellmeier, TaucLorentz
     kind = _normalize_kind(kind)
     if kind == 'Lorentz':
         return Lorentz(Am=params['Am'], Br=params['Br'], En=params['En'],
@@ -723,7 +694,6 @@ def fit_models_to_epsilon2(wavelength_nm, eps2_data, eps2_err=None,
       'wavelength_nm', 'energies_eV', 'eps2_data'
       'result':    least_squares OptimizeResult
     """
-    from refnx.analysis import Parameter as P
     from scipy.optimize import least_squares
 
     wavelength_nm = np.asarray(wavelength_nm, dtype=float)
@@ -911,7 +881,6 @@ def fit_models_to_epsilon1(wavelength_nm, eps1_data, eps1_err=None,
     Returns: dict with 'models', 'params', 'chi2_red', etc.  Same structure
     as fit_models_to_epsilon2.
     """
-    from refnx.analysis import Parameter as P
     from scipy.optimize import least_squares
 
     wavelength_nm = np.asarray(wavelength_nm, dtype=float)
@@ -1064,8 +1033,6 @@ def fit_models_to_epsilon1(wavelength_nm, eps1_data, eps1_err=None,
     }
 
 
-
-
 def fit_models_to_epsilon_both(wavelength_nm, eps1_data, eps2_data,
                                models=None, combination_mode='eps',
                                joint_weight=1.0,
@@ -1095,7 +1062,6 @@ def fit_models_to_epsilon_both(wavelength_nm, eps1_data, eps2_data,
     dict: same structure as fit_models_to_epsilon1/2, with extra key
     'target'='both'.
     """
-    from refnx.analysis import Parameter as P
     from scipy.optimize import least_squares
 
     wavelength_nm = np.asarray(wavelength_nm, dtype=float)
@@ -1291,97 +1257,6 @@ def fit_models_to_epsilon(wavelength_nm, eps1_data=None, eps2_data=None,
 # =============================================================================
 # Direct fit of Lorentz to (Psi, Delta) -- bypasses unstable pseudodielectric inversion
 # =============================================================================
-
-def _forward_psi_delta_lorentz(Am, Br, En, Einf, wav, aoi_deg=70.0, n_ambient=1.0):
-    """Compute (Psi, Delta) for a bare Lorentz substrate at wavelengths wav (nm)."""
-    n1 = n_ambient
-    theta = np.radians(aoi_deg)
-    sin_t1 = np.sin(theta)
-    cos_t1 = np.cos(theta)
-    E = 1240.0 / np.asarray(wav, dtype=float)
-    sub_lor = Lorentz(Am=P(Am), Br=P(Br), En=P(En), Einf=P(Einf))
-    eps = np.asarray(sub_lor.epsilon(E), dtype=np.complex128)
-    N = np.sqrt(eps)
-    sin_t2 = (n1 / N) * sin_t1
-    cos_t2 = np.sqrt(1.0 - sin_t2**2)
-    rp = (eps * cos_t1 - n1 * N * cos_t2) / (eps * cos_t1 + n1 * N * cos_t2)
-    rs = (n1 * cos_t1 - N * cos_t2) / (n1 * cos_t1 + N * cos_t2)
-    rho = rp / rs
-    psi = np.degrees(np.arctan(np.abs(rho)))
-    delta = np.degrees(np.angle(rho))
-    return psi, delta
-
-
-def fit_lorentz_to_psi_delta(wav, psi, delta, aoi_deg=70.0,
-                              Am_init=2.0, Br_init=0.3, En_init=2.0, Einf_init=1.0,
-                              try_sign_flip=True, n_ambient=1.0, verbose=False):
-    """Fit a single Lorentz oscillator directly to (Psi, Delta) data.
-
-    This bypasses the numerically-unstable pseudodielectric function inversion
-    for high-absorption materials (k_max >~5).  The forward model computes
-    (Psi, Delta) from a Lorentz substrate, and we minimize residuals in
-    (Psi, Delta) space.
-
-    Parameters
-    ----------
-    wav : array-like
-        Wavelengths in nm.
-    psi, delta : array-like
-        Ellipsometric angles in degrees.
-    aoi_deg : float
-    Am_init, Br_init, En_init, Einf_init : float
-        Initial values (can be approximate; we try sign-flip variant if requested).
-    try_sign_flip : bool
-        If True, also try -Delta (refnx convention) and pick the variant
-        with lower chi2.  Useful when the Delta sign convention is unknown.
-    n_ambient : float
-
-    Returns
-    -------
-    dict with: Am, Br, En, Einf, chi2_red, nfev, status, sign_flip_used (bool)
-    """
-    from scipy.optimize import least_squares
-    wav = np.asarray(wav, dtype=float)
-    psi = np.asarray(psi, dtype=float)
-    delta = np.asarray(delta, dtype=float)
-
-    def _do_fit(d_in, Am0, Br0, En0, Ei0):
-        Am_p = P(Am0, name='Am', bounds=(0.001, 200))
-        Br_p = P(Br0, name='Br', bounds=(0.005, 10))
-        En_p = P(En0, name='En', bounds=(0.05, 15))
-        Einf_p = P(Ei0, name='Einf', bounds=(0.5, 20))
-        def res(x):
-            Am_p.value, Br_p.value, En_p.value, Einf_p.value = x
-            p_m, d_m = _forward_psi_delta_lorentz(Am_p.value, Br_p.value, En_p.value,
-                                                  Einf_p.value, wav, aoi_deg, n_ambient)
-            r_psi = p_m - psi
-            r_del = (d_m - d_in + 180.0) % 360.0 - 180.0
-            return np.concatenate([r_psi, r_del])
-        x0 = [Am0, Br0, En0, Ei0]
-        bounds = ([0.001, 0.005, 0.05, 0.5], [200, 10, 15, 20])
-        r = least_squares(res, x0, bounds=bounds, method='trf',
-                           xtol=1e-14, ftol=1e-14, gtol=1e-14, max_nfev=2000)
-        Am_p.value, Br_p.value, En_p.value, Einf_p.value = r.x
-        chi2 = float(np.sum(r.fun**2))
-        return {'Am': float(Am_p.value), 'Br': float(Br_p.value),
-                'En': float(En_p.value), 'Einf': float(Einf_p.value),
-                'chi2_red': chi2 / max(2 * len(wav) - 4, 1),
-                'cost': chi2, 'nfev': int(r.nfev), 'status': int(r.status),
-                'result': r, 'sign_flip_used': False}
-
-    res_a = _do_fit(delta, Am_init, Br_init, En_init, Einf_init)
-    if verbose:
-        print("  Direct fit (as-is Delta): chi2=", res_a['chi2_red'], "Am=", res_a['Am'], "Br=", res_a['Br'], "En=", res_a['En'])
-    if not try_sign_flip:
-        return res_a
-    res_b = _do_fit(-delta, Am_init, Br_init, En_init, Einf_init)
-    res_b['sign_flip_used'] = True
-    if verbose:
-        print("  Direct fit (-Delta):      chi2=", res_b['chi2_red'], "Am=", res_b['Am'], "Br=", res_b['Br'], "En=", res_b['En'])
-    if res_b['chi2_red'] < res_a['chi2_red']:
-        return res_b
-    return res_a
-
 
 if __name__ == '__main__':
     import sys

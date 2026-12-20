@@ -26,7 +26,7 @@ import contextlib
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
@@ -562,6 +562,43 @@ def import_oscillators_to_layer(layer: Layer, csv_path: str | Path) -> int:
         new_dms.append(dm)
     layer.dispersion_models = new_dms
     return len(new_dms)
+
+
+def import_oscillators_csv_into_substrate(
+    layer: Layer | None, parent: tk.Misc
+) -> tuple[int, str] | None:
+    """Ask for an oscillator CSV and import it into the given layer.
+
+    Asks the user before switching a non-model substrate to the model
+    source and before replacing oscillators that are already there.
+
+    Returns (count, path) after a successful import, or None when the
+    user cancelled. Reader errors are raised to the caller.
+    """
+    if layer is None or not layer.is_substrate:
+        messagebox.showwarning("No substrate", "No substrate layer found.")
+        return None
+    if layer.source != "model":
+        if not messagebox.askokcancel(
+            "Switch substrate to model source?",
+            "The substrate source is not 'model'. Importing oscillators "
+            "will switch it to 'model' and replace its dispersion.",
+        ):
+            return None
+        layer.source = "model"
+    if layer.dispersion_models and any(
+        m.param_dict for m in layer.dispersion_models
+    ) and not messagebox.askokcancel(
+        "Replace substrate oscillators?",
+        f"Substrate currently has {len(layer.dispersion_models)} "
+        "oscillator(s). Importing from CSV will replace them. "
+        "Continue?",
+    ):
+        return None
+    path = pick_oscillator_csv(parent)
+    if not path:
+        return None
+    return import_oscillators_to_layer(layer, path), path
 
 
 def export_substrate_oscillators_csv(layer: Layer, path: str | Path) -> int:
