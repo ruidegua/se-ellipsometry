@@ -688,6 +688,15 @@ def bare_film_stack_predict(
     elif aoi_arr.shape != wl.shape:
         aoi_arr = np.full_like(wl, float(aoi_arr.flat[0]))
 
+    # Layer order (see can_use_batched_stack): structure.layers[0] is the
+    # substrate, [-1] the ambient, and [1:-1] the middle films with the FIRST
+    # one sitting directly ON the substrate.  The Airy recursion in
+    # _film_stack_tmm_predict treats films[0] as the film adjacent to the
+    # ambient, so the list has to be reversed here -- otherwise every stack
+    # with >= 2 middle films is evaluated in the wrong order (measured error:
+    # ~9.5 deg in Psi, ~21 deg in Delta against refellips).
+    films = list(films)[::-1]
+
     # Compute n for each middle film (analytic dispersion)
     n_films = [_substrate_complex_ri(film, wl) for film in films]
     # Compute n for the substrate (model or db)
