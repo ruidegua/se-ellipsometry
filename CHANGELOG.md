@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-26
+
+### Fixed
+- Multi-film fast path evaluated the middle layers in the wrong order.
+  `bare_film_stack_predict()` treated the first middle film as the one
+  next to the ambient, while the structure layer order puts it directly
+  on the substrate. Every stack with two or more middle films therefore
+  returned wrong spectra -- up to 9.5 deg in Psi and 21 deg in Delta
+  against the refellips transfer-matrix reference -- and `fit(fast=True)`
+  fitted that wrong model. The film list is now reversed before the Airy
+  recursion, so the fast path agrees with refellips to ~1e-13 deg again.
+  Bare-substrate and single-film stacks were never affected.
+  - regression tests added in `tests/test_multifilm_order.py` (they fail
+    with the 9.53 deg error before the fix);
+  - the TaucLorentz guard in `can_use_batched_stack()` (which sent
+    TL+other multi-film stacks to the slow path) looks like a workaround
+    for this same bug -- left in place for now, to be revisited separately.
 ## [0.2.4] - 2026-12-20
 
 ### Changed
